@@ -65,7 +65,12 @@ import {
   getSplitWith,
   sumExpenses,
 } from "./components/settlement";
-import { loadSavedLists, writeSavedLists } from "./components/savedLists";
+import {
+  loadDraft,
+  loadSavedLists,
+  writeDraft,
+  writeSavedLists,
+} from "./components/savedLists";
 import {
   getCachedAdsDisabled,
   getDeviceId,
@@ -106,17 +111,28 @@ const adUnitId = __DEV__
   : isAndroid
   ? "ca-app-pub-8754599705550429/2706265136"
   : "ca-app-pub-8754599705550429/4186593720";
-const adUnitId2 = __DEV__
-  ? TestIds.ADAPTIVE_BANNER
-  : isAndroid
-  ? "ca-app-pub-8754599705550429/2522696253"
-  : "ca-app-pub-8754599705550429/8937907272";
 const adUnitIdInterstitial = __DEV__
   ? TestIds.INTERSTITIAL
   : isAndroid
   ? "ca-app-pub-8754599705550429/7575448434"
   : "ca-app-pub-8754599705550429/2597147010";
-const adKeywords = ["fashion", "clothing", "food", "cooking", "fruit"];
+// JUBA is used for trips, nights out and shared homes.
+const adKeywords = [
+  "travel",
+  "flights",
+  "hotels",
+  "vacation",
+  "restaurants",
+  "budget",
+];
+
+// The interstitial before the results is skipped on a device's first
+// calculation, and shown at most once every few minutes, because people
+// recalculate after every fix.
+const FIRST_CALC_DONE_KEY = "firstCalcDone";
+const INTERSTITIAL_INTERVAL_MS = 4 * 60 * 1000;
+// The "What is JUBA" intro opens by itself only on the first launch.
+const INTRO_SEEN_KEY = "introSeen";
 
 const findCurrency = (code) => Currencies.find((item) => item.value === code);
 const defaultCurrencyCode = findCurrency(localeCurrencyCode)
@@ -210,8 +226,8 @@ const showUpdateAlert = (title, message, mandatory) => {
       console.error("An error occurred", err)
     );
   };
-  const buttons = [{ text: "Update", onPress: openStore }];
-  if (!mandatory) buttons.unshift({ text: "Cancel", style: "cancel" });
+  const buttons = [{ text: i18n.t("updateButton"), onPress: openStore }];
+  if (!mandatory) buttons.unshift({ text: i18n.t("laterButton"), style: "cancel" });
   Alert.alert(title, message, buttons, { cancelable: false });
 };
 
@@ -235,31 +251,56 @@ function useShake() {
   return [{ transform: [{ translateX }] }, shake];
 }
 
+// A short message at the bottom of the screen. With an action (such as
+// "Undo") it stays a little longer and shows a button.
 function useToast() {
   const [message, setMessage] = useState(null);
+  const [action, setAction] = useState(null);
   const opacity = useRef(new Animated.Value(0)).current;
+  const translateY = useRef(new Animated.Value(20)).current;
   const timer = useRef(null);
+  const hide = useCallback(() => {
+    clearTimeout(timer.current);
+    Animated.parallel([
+      Animated.timing(opacity, {
+        toValue: 0,
+        duration: 200,
+        useNativeDriver: true,
+      }),
+      Animated.timing(translateY, {
+        toValue: 20,
+        duration: 200,
+        useNativeDriver: true,
+      }),
+    ]).start(({ finished }) => {
+      if (!finished) return;
+      setMessage(null);
+      setAction(null);
+    });
+  }, [opacity, translateY]);
   const show = useCallback(
-    (text) => {
+    (text, nextAction = null) => {
       clearTimeout(timer.current);
       setMessage(text);
-      Animated.timing(opacity, {
-        toValue: 1,
-        duration: 150,
-        useNativeDriver: true,
-      }).start();
-      timer.current = setTimeout(() => {
+      setAction(nextAction);
+      Animated.parallel([
         Animated.timing(opacity, {
-          toValue: 0,
-          duration: 250,
+          toValue: 1,
+          duration: 150,
           useNativeDriver: true,
-        }).start(({ finished }) => finished && setMessage(null));
-      }, 1800);
+        }),
+        Animated.spring(translateY, {
+          toValue: 0,
+          friction: 7,
+          useNativeDriver: true,
+        }),
+      ]).start();
+      timer.current = setTimeout(hide, nextAction ? 4000 : 1800);
     },
-    [opacity]
+    [opacity, translateY, hide]
   );
   useEffect(() => () => clearTimeout(timer.current), []);
-  return { message, opacity, show };
+  return { message, action, opacity, translateY, show, hide };
 }
 
 const AppText = ({ style, ...props }) => (
@@ -414,10 +455,30 @@ const TipJarCard = ({ tips, onBuy, buying }) =>
 const ToastView = ({ toast, bottom }) =>
   toast.message ? (
     <Animated.View
-      pointerEvents="none"
-      style={[styles.toast, { opacity: toast.opacity, bottom }]}
+      pointerEvents={toast.action ? "box-none" : "none"}
+      style={[
+        styles.toast,
+        toast.action && styles.toastWithAction,
+        {
+          opacity: toast.opacity,
+          transform: [{ translateY: toast.translateY }],
+          bottom,
+        },
+      ]}
     >
       <AppText style={styles.toastText}>{toast.message}</AppText>
+      {toast.action ? (
+        <TouchableOpacity
+          onPress={() => {
+            toast.hide();
+            toast.action.onPress();
+          }}
+          hitSlop={10}
+          style={styles.toastAction}
+        >
+          <AppText style={styles.toastActionText}>{toast.action.label}</AppText>
+        </TouchableOpacity>
+      ) : null}
     </Animated.View>
   ) : null;
 
@@ -559,14 +620,18 @@ const SplitChips = ({ friends, selectedIds, onToggle }) => (
   </View>
 );
 
-const SplitEditorModal = ({
+// Edits an expense: its payer, amount, description and who shares it.
+const ExpenseEditorModal = ({
   edit,
   friends,
+  currencySymbol,
+  onChange,
   onToggle,
   onSelectAll,
   error,
   shakeStyle,
   onSave,
+  onDelete,
   onClose,
 }) => (
   <Modal
@@ -577,27 +642,77 @@ const SplitEditorModal = ({
     navigationBarTranslucent
     onRequestClose={onClose}
   >
-    <View style={styles.modalOverlay}>
+    <KeyboardAvoidingView behavior="padding" style={styles.modalOverlay}>
       {edit ? (
-        <View style={styles.dialogCard}>
-          <AppText style={styles.dialogTitle}>
-            {i18n.t("editSplitTitle")}
-          </AppText>
-          <AppText style={styles.cardDescription}>{edit.label}</AppText>
-          <Animated.View style={[styles.splitEditorChips, shakeStyle]}>
+        <View style={[styles.dialogCard, styles.editorCard]}>
+          <ScrollView keyboardShouldPersistTaps="handled">
+            <AppText style={styles.dialogTitle}>
+              {i18n.t("editExpenseTitle")}
+            </AppText>
+            <AppText style={styles.fieldLabel}>{i18n.t("whoPaid")}</AppText>
+            <View style={styles.chipsRow}>
+              {friends.map((friend) => {
+                const selected = friend.id === edit.payerId;
+                return (
+                  <TouchableOpacity
+                    key={friend.id}
+                    onPress={() => onChange({ payerId: friend.id })}
+                    style={[
+                      styles.chip,
+                      selected ? styles.splitChipSelected : styles.chipUnselected,
+                    ]}
+                  >
+                    <AppText style={styles.chipText} numberOfLines={1}>
+                      {friend.name}
+                    </AppText>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+            <Animated.View style={[styles.inputRow, shakeStyle]}>
+              <AppInput
+                value={edit.amount}
+                onChangeText={(amount) => onChange({ amount })}
+                placeholder={`${i18n.t("expenseAmountPlaceholder")} (${currencySymbol})`}
+                keyboardType="decimal-pad"
+                maxLength={12}
+                style={[styles.amountInput, isRTL ? styles.inputRTL : null]}
+              />
+              <AppInput
+                value={edit.description}
+                onChangeText={(description) => onChange({ description })}
+                placeholder={i18n.t("expenseDescriptionPlaceholder")}
+                maxLength={40}
+                returnKeyType="done"
+                style={[styles.inputRowSecond, isRTL ? styles.inputRTL : null]}
+              />
+            </Animated.View>
+            <AppText style={[styles.fieldLabel, styles.editorSectionLabel]}>
+              {i18n.t("editSplitTitle")}
+            </AppText>
             <SplitChips
               friends={friends}
               selectedIds={edit.ids}
               onToggle={onToggle}
             />
-          </Animated.View>
-          <OutlineButton
-            small
-            icon="check-square"
-            title={i18n.t("selectAll")}
-            onPress={onSelectAll}
-          />
-          <ErrorText message={error} />
+            <View style={styles.selectionButtonsRow}>
+              <OutlineButton
+                small
+                icon="check-square"
+                title={i18n.t("selectAll")}
+                onPress={onSelectAll}
+                style={styles.flexButton}
+              />
+              <OutlineButton
+                small
+                icon="trash-2"
+                title={i18n.t("deleteButton")}
+                onPress={onDelete}
+                style={[styles.flexButton, styles.dangerButton]}
+              />
+            </View>
+            <ErrorText message={error} />
+          </ScrollView>
           <View style={styles.dialogButtonsRow}>
             <OutlineButton
               title={i18n.t("cancelButton")}
@@ -613,7 +728,7 @@ const SplitEditorModal = ({
           </View>
         </View>
       ) : null}
-    </View>
+    </KeyboardAvoidingView>
   </Modal>
 );
 
@@ -798,9 +913,12 @@ function Main() {
   // Advanced: while open, new expenses are shared only by splitIds.
   const [splitOpen, setSplitOpen] = useState(false);
   const [splitIds, setSplitIds] = useState([]);
-  // The expense whose sharing friends are being edited.
-  const [splitEdit, setSplitEdit] = useState(null);
-  const [splitEditError, setSplitEditError] = useState("");
+  // The expense being edited in the expense editor.
+  const [expenseEdit, setExpenseEdit] = useState(null);
+  const [expenseEditError, setExpenseEditError] = useState("");
+  // Set once the saved draft (if any) has been restored.
+  const [draftLoaded, setDraftLoaded] = useState(false);
+  const draftRestoredRef = useRef(false);
   const [stepError, setStepError] = useState("");
   const descriptionInput = useRef(null);
 
@@ -820,6 +938,9 @@ function Main() {
   const interstitialRef = useRef(null);
   const [interstitialLoaded, setInterstitialLoaded] = useState(false);
   const awaitingAdRef = useRef(false);
+  const lastInterstitialAtRef = useRef(0);
+  // Assumed done until storage says otherwise, so a read error never skips ads.
+  const firstCalcDoneRef = useRef(true);
   const [adsDisabled, setAdsDisabled] = useState(false);
   const [deviceId, setDeviceId] = useState("");
 
@@ -827,7 +948,7 @@ function Main() {
   const [expenseShakeStyle, shakeExpense] = useShake();
   const [stepShakeStyle, shakeStep] = useShake();
   const [saveShakeStyle, shakeSave] = useShake();
-  const [splitEditShakeStyle, shakeSplitEdit] = useShake();
+  const [expenseEditShakeStyle, shakeExpenseEdit] = useShake();
   const toast = useToast();
   const { tips, buyTip, buying } = useTipJar({
     onThanks: () => {
@@ -844,7 +965,52 @@ function Main() {
     () => calculateSplit(friends, selectedIds),
     [friends, selectedIds]
   );
-  const appReady = (fontsLoaded || !!fontError) && trackingPermissionProcessEnd;
+  const appReady =
+    (fontsLoaded || !!fontError) && trackingPermissionProcessEnd && draftLoaded;
+
+  // Restores the list from the last session, so closing the app (or Android
+  // killing it in the background) never loses the expenses entered so far.
+  useEffect(() => {
+    loadDraft().then((draft) => {
+      if (draft) {
+        draftRestoredRef.current = true;
+        const friendIds = draft.friends.map((friend) => friend.id);
+        setFriends(draft.friends);
+        setSelectedIds(
+          (Array.isArray(draft.selectedIds) ? draft.selectedIds : []).filter(
+            (id) => friendIds.includes(id)
+          )
+        );
+        if (findCurrency(draft.currency)) setCurrencyCode(draft.currency);
+        if (typeof draft.listName === "string") setCurrentListName(draft.listName);
+        if ([1, 2, 3].includes(draft.step)) setCurrentStep(draft.step);
+      }
+      setDraftLoaded(true);
+    });
+  }, []);
+
+  useEffect(() => {
+    AsyncStorage.getItem(FIRST_CALC_DONE_KEY)
+      .then((done) => {
+        firstCalcDoneRef.current = !!done;
+      })
+      .catch(() => {});
+  }, []);
+
+  // Saves the draft shortly after every change.
+  useEffect(() => {
+    if (!draftLoaded) return;
+    const timer = setTimeout(() => {
+      writeDraft({
+        friends,
+        selectedIds,
+        currency: currencyCode,
+        listName: currentListName,
+        step: currentStep,
+      });
+    }, 400);
+    return () => clearTimeout(timer);
+  }, [draftLoaded, friends, selectedIds, currencyCode, currentListName, currentStep]);
 
   useEffect(() => {
     const fetchTranslations = async () => {
@@ -878,14 +1044,14 @@ function Main() {
         const updateStatus = getUpdateStatus(currentVersion, latestVersion);
         if (updateStatus === "mustUpdate") {
           showUpdateAlert(
-            "Update Required",
-            "A new version of the app is available. Please update to continue using the app.",
+            i18n.t("updateRequiredTitle"),
+            i18n.t("updateRequiredMessage"),
             true
           );
         } else if (updateStatus === "recommendToUpdate") {
           showUpdateAlert(
-            "Update Recommended",
-            "A new version of the app is available. We recommend updating to the latest version.",
+            i18n.t("updateRecommendedTitle"),
+            i18n.t("updateRecommendedMessage"),
             false
           );
         }
@@ -968,7 +1134,16 @@ function Main() {
   useEffect(() => {
     if (!appReady) return;
     SplashScreen.hideAsync().catch(() => {});
-    setShowDescription(true);
+    if (draftRestoredRef.current) toast.show(i18n.t("draftRestored"));
+    (async () => {
+      try {
+        if (await AsyncStorage.getItem(INTRO_SEEN_KEY)) return;
+        await AsyncStorage.setItem(INTRO_SEEN_KEY, "true");
+      } catch (error) {
+        console.log("Error checking the intro:", error);
+      }
+      setShowDescription(true);
+    })();
   }, [appReady]);
 
   useEffect(() => {
@@ -1143,17 +1318,36 @@ function Main() {
     clearErrors();
   };
 
+  // Deletes an expense right away, with an Undo button in the toast.
   const removeExpense = (friendId, expenseId) => {
+    const friend = friends.find((item) => item.id === friendId);
+    const index = friend?.expenses.findIndex((e) => e.id === expenseId) ?? -1;
+    if (index < 0) return;
+    const expense = friend.expenses[index];
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     setFriends((prev) =>
-      prev.map((friend) =>
-        friend.id === friendId
+      prev.map((item) =>
+        item.id === friendId
           ? {
-              ...friend,
-              expenses: friend.expenses.filter((e) => e.id !== expenseId),
+              ...item,
+              expenses: item.expenses.filter((e) => e.id !== expenseId),
             }
-          : friend
+          : item
       )
     );
+    toast.show(i18n.t("expenseDeleted"), {
+      label: i18n.t("undoButton"),
+      onPress: () =>
+        setFriends((prev) =>
+          prev.map((item) => {
+            if (item.id !== friendId) return item;
+            if (item.expenses.some((e) => e.id === expenseId)) return item;
+            const expenses = [...item.expenses];
+            expenses.splice(Math.min(index, expenses.length), 0, expense);
+            return { ...item, expenses };
+          })
+        ),
+    });
   };
 
   const toggleSplitOpen = () => {
@@ -1166,44 +1360,76 @@ function Main() {
   const toggleId = (ids, id) =>
     ids.includes(id) ? ids.filter((item) => item !== id) : [...ids, id];
 
-  const openSplitEdit = (friend, expense) => {
-    setSplitEditError("");
-    setSplitEdit({
+  const openExpenseEdit = (friend, expense) => {
+    setExpenseEditError("");
+    setExpenseEdit({
       friendId: friend.id,
+      payerId: friend.id,
       expenseId: expense.id,
-      label: `${expense.description || i18n.t("generalExpense")} · ${formatMoney(
-        expense.amount
-      )}`,
+      amount: String(expense.amount),
+      description: expense.description ?? "",
       ids: getSplitWith(expense) ?? friends.map((item) => item.id),
     });
   };
 
-  const saveSplitEdit = () => {
-    const splitWith = friends
-      .map((friend) => friend.id)
-      .filter((id) => splitEdit.ids.includes(id));
-    if (splitWith.length === 0) {
-      setSplitEditError(i18n.t("errorNoSplit"));
-      shakeSplitEdit();
+  const changeExpenseEdit = (changes) => {
+    setExpenseEditError("");
+    setExpenseEdit((prev) => ({ ...prev, ...changes }));
+  };
+
+  const failExpenseEdit = (message) => {
+    setExpenseEditError(message);
+    shakeExpenseEdit();
+  };
+
+  const saveExpenseEdit = () => {
+    const edit = expenseEdit;
+    const amount = parseAmount(edit.amount);
+    if (amount === null) {
+      failExpenseEdit(i18n.t("errorInvalidExpense"));
       return;
     }
+    const splitWith = friends
+      .map((friend) => friend.id)
+      .filter((id) => edit.ids.includes(id));
+    if (splitWith.length === 0) {
+      failExpenseEdit(i18n.t("errorNoSplit"));
+      return;
+    }
+    const expense = { id: edit.expenseId, amount };
+    const description = edit.description.trim();
+    if (description) expense.description = description;
+    if (splitWith.length < friends.length) expense.splitWith = splitWith;
     setFriends((prev) =>
-      prev.map((friend) =>
-        friend.id === splitEdit.friendId
-          ? {
-              ...friend,
-              expenses: friend.expenses.map((expense) => {
-                if (expense.id !== splitEdit.expenseId) return expense;
-                const { splitWith: _, ...rest } = expense;
-                return splitWith.length < friends.length
-                  ? { ...rest, splitWith }
-                  : rest;
-              }),
-            }
-          : friend
-      )
+      prev.map((friend) => {
+        if (edit.payerId === edit.friendId && friend.id === edit.friendId) {
+          // Same payer: replace the expense in place.
+          return {
+            ...friend,
+            expenses: friend.expenses.map((item) =>
+              item.id === edit.expenseId ? expense : item
+            ),
+          };
+        }
+        if (friend.id === edit.friendId) {
+          return {
+            ...friend,
+            expenses: friend.expenses.filter((item) => item.id !== edit.expenseId),
+          };
+        }
+        if (friend.id === edit.payerId) {
+          return { ...friend, expenses: [...friend.expenses, expense] };
+        }
+        return friend;
+      })
     );
-    setSplitEdit(null);
+    setExpenseEdit(null);
+  };
+
+  const deleteEditedExpense = () => {
+    const { friendId, expenseId } = expenseEdit;
+    setExpenseEdit(null);
+    removeExpense(friendId, expenseId);
   };
 
   const adjustShares = (friendId, delta) => {
@@ -1245,6 +1471,17 @@ function Main() {
 
   // The results window opens only after the interstitial ad is closed.
   // If no ad could be loaded, the results open directly.
+  // The ad is skipped on the device's first calculation ever and when one was
+  // shown in the last few minutes.
+  const shouldShowInterstitial = () => {
+    if (!firstCalcDoneRef.current) {
+      firstCalcDoneRef.current = true;
+      AsyncStorage.setItem(FIRST_CALC_DONE_KEY, "true").catch(() => {});
+      return false;
+    }
+    return Date.now() - lastInterstitialAtRef.current >= INTERSTITIAL_INTERVAL_MS;
+  };
+
   const onCalculate = async () => {
     if (selectedIds.length === 0) {
       failStep(i18n.t("errorNoParticipants"));
@@ -1253,9 +1490,16 @@ function Main() {
     if (awaitingAdRef.current) return;
     Keyboard.dismiss();
     setStepError("");
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
     const interstitial = interstitialRef.current;
-    if (!adsDisabled && interstitialLoaded && interstitial) {
+    if (
+      !adsDisabled &&
+      interstitialLoaded &&
+      interstitial &&
+      shouldShowInterstitial()
+    ) {
       awaitingAdRef.current = true;
+      lastInterstitialAtRef.current = Date.now();
       try {
         await interstitial.show();
       } catch (error) {
@@ -1640,7 +1884,7 @@ function Main() {
               return (
                 <TouchableOpacity
                   key={expense.id}
-                  onPress={() => openSplitEdit(friend, expense)}
+                  onPress={() => openExpenseEdit(friend, expense)}
                   activeOpacity={0.7}
                   style={styles.expenseRow}
                 >
@@ -2042,14 +2286,15 @@ function Main() {
           source={require("./assets/JubaGif.gif")}
           resizeMode="contain"
         />
-        <Text style={styles.loadingText}>loading...</Text>
+        <Text style={styles.loadingText}>{i18n.t("loadingText")}</Text>
       </View>
     );
   }
 
+  const showBanner = trackingPermissionProcessEnd && !adsDisabled;
   const banner = (unitId) =>
-    trackingPermissionProcessEnd && !adsDisabled ? (
-      <View style={styles.banner}>
+    showBanner ? (
+      <View style={[styles.banner, { paddingBottom: insets.bottom }]}>
         <BannerAd
           unitId={unitId}
           size={BannerAdSize.ANCHORED_ADAPTIVE_BANNER}
@@ -2137,10 +2382,9 @@ function Main() {
           showsVerticalScrollIndicator={false}
           contentContainerStyle={[
             styles.scrollContent,
-            { paddingBottom: insets.bottom + 16 },
+            { paddingBottom: (showBanner ? 0 : insets.bottom) + 16 },
           ]}
         >
-          {banner(adUnitId)}
           <StepIndicator currentStep={currentStep} onStepPress={goToStep} />
           <View style={styles.card}>
             {currentStep === 1 ? renderFriendsStep() : null}
@@ -2174,9 +2418,9 @@ function Main() {
               />
             )}
           </View>
-          {banner(adUnitId2)}
         </ScrollView>
       </KeyboardAvoidingView>
+      {banner(adUnitId)}
 
       {Platform.OS === "ios" ? (
         <InputAccessoryView nativeID={inputAccessoryViewID}>
@@ -2188,28 +2432,30 @@ function Main() {
         </InputAccessoryView>
       ) : null}
 
-      <ToastView toast={toast} bottom={insets.bottom + 24} />
+      <ToastView
+        toast={toast}
+        bottom={insets.bottom + (showBanner ? 84 : 24)}
+      />
       {renderDescriptionModal()}
       {renderResultsModal()}
       {renderSavedListsModal()}
-      <SplitEditorModal
-        edit={splitEdit}
+      <ExpenseEditorModal
+        edit={expenseEdit}
         friends={friends}
+        currencySymbol={currencySymbol}
+        onChange={changeExpenseEdit}
         onToggle={(id) => {
-          setSplitEditError("");
-          setSplitEdit((prev) => ({ ...prev, ids: toggleId(prev.ids, id) }));
+          setExpenseEditError("");
+          setExpenseEdit((prev) => ({ ...prev, ids: toggleId(prev.ids, id) }));
         }}
-        onSelectAll={() => {
-          setSplitEditError("");
-          setSplitEdit((prev) => ({
-            ...prev,
-            ids: friends.map((friend) => friend.id),
-          }));
-        }}
-        error={splitEditError}
-        shakeStyle={splitEditShakeStyle}
-        onSave={saveSplitEdit}
-        onClose={() => setSplitEdit(null)}
+        onSelectAll={() =>
+          changeExpenseEdit({ ids: friends.map((friend) => friend.id) })
+        }
+        error={expenseEditError}
+        shakeStyle={expenseEditShakeStyle}
+        onSave={saveExpenseEdit}
+        onDelete={deleteEditedExpense}
+        onClose={() => setExpenseEdit(null)}
       />
       <SaveListModal
         visible={saveModalVisible && !resultsVisible}
@@ -2323,7 +2569,10 @@ const styles = StyleSheet.create({
     paddingTop: 4,
   },
   banner: {
-    marginVertical: verticalScale(10),
+    alignItems: "center",
+    backgroundColor: "white",
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: "#D6D6D6",
   },
   stepIndicator: {
     flexDirection: "row",
@@ -2577,8 +2826,14 @@ const styles = StyleSheet.create({
     marginStart: 6,
     flexShrink: 1,
   },
-  splitEditorChips: {
-    marginTop: 12,
+  editorCard: {
+    maxHeight: "88%",
+  },
+  editorSectionLabel: {
+    marginTop: 14,
+  },
+  dangerButton: {
+    borderColor: "#E57373",
   },
   selectionButtonsRow: {
     flexDirection: "row",
@@ -2867,6 +3122,18 @@ const styles = StyleSheet.create({
   toastText: {
     color: "white",
     textAlign: "center",
+  },
+  toastWithAction: {
+    flexDirection: "row",
+    alignItems: "center",
+  },
+  toastAction: {
+    marginStart: 16,
+  },
+  toastActionText: {
+    color: "#F48FB1",
+    fontSize: 15,
+    fontWeight: "bold",
   },
   accessory: {
     backgroundColor: "#f0f0f0",
