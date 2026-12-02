@@ -14,6 +14,7 @@ import {
   Keyboard,
   Image,
   ScrollView,
+  FlatList,
   TouchableOpacity,
   Dimensions,
   Modal,
@@ -36,6 +37,8 @@ import {
   BannerAdSize,
   TestIds,
   InterstitialAd,
+  RewardedAd,
+  RewardedAdEventType,
   AdEventType,
   mobileAds,
 } from "react-native-google-mobile-ads";
@@ -79,7 +82,9 @@ import {
   getDeviceId,
   registerDevice,
 } from "./components/deviceRegistry";
-import { useTipJar } from "./components/tipJar";
+import { usePro } from "./components/pro";
+import { getRate } from "./components/exchangeRates";
+import { createReportPdf } from "./components/pdfReport";
 
 SplashScreen.preventAutoHideAsync();
 const windowWidth = Dimensions.get("window").width;
@@ -446,13 +451,13 @@ const PopIn = ({ animate = true, children }) => {
   );
 };
 
-const GradientButton = ({ title, icon, onPress, style, small }) => (
-  <PressScale onPress={onPress} style={style}>
+const GradientButton = ({ title, icon, onPress, style, small, disabled }) => (
+  <PressScale onPress={onPress} style={style} disabled={disabled}>
     <LinearGradient
       colors={GRADIENT}
       start={{ x: 0, y: 0 }}
       end={{ x: 1, y: 0 }}
-      style={[styles.button, small && styles.buttonSmall]}
+      style={[styles.button, small && styles.buttonSmall, disabled && styles.disabled]}
     >
       {icon ? (
         <Feather
@@ -584,45 +589,239 @@ const ErrorText = ({ message, style }) =>
     </Animated.View>
   ) : null;
 
-// "Buy me a coffee" tips under the results. Hidden until the store returns
-// the tip products, so it never shows a broken card.
-const TIP_ICONS = ["☕", "☕☕", "🍰"];
 // Android picks a paragraph's direction from its first letter, so a Hebrew
 // line that starts with "JUBA" would be laid out left to right. A leading
 // right-to-left mark keeps it RTL.
-const RTL_MARK = isRTL ? "‏" : "";
-// Some Play one-time products only carry the price on their purchase option.
-const tipPrice = (tip) =>
-  tip.displayPrice ||
-  tip.discountOffers?.find((offer) => offer.displayPrice)?.displayPrice ||
-  (tip.price != null ? `${tip.price} ${tip.currency ?? ""}`.trim() : "");
-const TipJarCard = ({ tips, onBuy, buying }) =>
-  tips.length ? (
-    <View style={styles.tipCard}>
-      <AppText style={styles.tipTitle}>
-        {RTL_MARK + i18n.t("tipTitle")}
+const RTL_MARK = isRTL ? "\u200f" : "";
+
+const PRO_FEATURES = [
+  { icon: "slash", title: "proNoAdsTitle", desc: "proNoAdsDesc" },
+  { icon: "globe", title: "proCurrencyTitle", desc: "proCurrencyDesc" },
+  { icon: "file-text", title: "proPdfTitle", desc: "proPdfDesc" },
+  { icon: "heart", title: "proSupportTitle", desc: "proSupportDesc" },
+];
+
+// Invites free users to Pro under the results. Hidden until the store returns
+// the product, so it never offers something that can't be bought.
+const ProCard = ({ price, onPress }) => (
+  <FadeIn delay={600} style={styles.proPromo}>
+    <View style={styles.proPromoIcon}>
+      <Feather name="star" size={20} color="white" />
+    </View>
+    <View style={styles.flex}>
+      <AppText style={styles.proPromoTitle}>
+        {RTL_MARK + i18n.t("proCardTitle")}
       </AppText>
-      <AppText style={styles.tipDescription}>
-        {RTL_MARK + i18n.t("tipDescription")}
+      <AppText style={styles.proPromoDesc}>
+        {RTL_MARK + i18n.t("proCardDesc", { price })}
       </AppText>
-      <View style={styles.tipButtonsRow}>
-        {tips.map((tip, index) => (
-          <TouchableOpacity
-            key={tip.id}
-            onPress={() => onBuy(tip.id)}
-            disabled={buying}
-            activeOpacity={0.7}
-            style={[styles.tipButton, buying && styles.tipButtonDisabled]}
+    </View>
+    <GradientButton small title={i18n.t("proCardButton")} onPress={onPress} />
+  </FadeIn>
+);
+
+const ProModal = ({
+  visible,
+  isPro,
+  price,
+  buying,
+  onBuy,
+  onRestore,
+  canWatchAd,
+  onWatchAd,
+  onClose,
+}) => (
+  <Modal
+    visible={visible}
+    transparent
+    animationType="slide"
+    statusBarTranslucent
+    navigationBarTranslucent
+    onRequestClose={onClose}
+  >
+    <View style={styles.modalOverlay}>
+      {visible ? (
+        <View style={styles.proSheet}>
+          <LinearGradient
+            colors={GRADIENT}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 1 }}
+            style={styles.proHeader}
           >
-            <AppText style={styles.tipButtonIcon}>{TIP_ICONS[index]}</AppText>
-            <AppText style={styles.tipButtonPrice} numberOfLines={1}>
-              {tipPrice(tip)}
+            <TouchableOpacity
+              onPress={onClose}
+              hitSlop={12}
+              style={styles.proClose}
+            >
+              <Feather name="x" size={24} color="white" />
+            </TouchableOpacity>
+            <PopIn>
+              <View style={styles.proStar}>
+                <Feather name="star" size={30} color={PURPLE} />
+              </View>
+            </PopIn>
+            <AppText style={styles.proTitle}>{i18n.t("proTitle")}</AppText>
+            <AppText style={styles.proSubtitle}>
+              {i18n.t(isPro ? "proActiveDesc" : "proSubtitle")}
+            </AppText>
+          </LinearGradient>
+          <ScrollView contentContainerStyle={styles.proBody}>
+            {PRO_FEATURES.map((feature, index) => (
+              <FadeIn
+                key={feature.icon}
+                delay={120 + index * 70}
+                style={styles.proFeature}
+              >
+                <View style={styles.proFeatureIcon}>
+                  <Feather name={feature.icon} size={20} color={PURPLE} />
+                </View>
+                <View style={styles.flex}>
+                  <AppText style={styles.proFeatureTitle}>
+                    {i18n.t(feature.title)}
+                  </AppText>
+                  <AppText style={styles.mutedText}>
+                    {i18n.t(feature.desc)}
+                  </AppText>
+                </View>
+                {isPro ? (
+                  <Feather name="check-circle" size={20} color="#2E7D32" />
+                ) : null}
+              </FadeIn>
+            ))}
+            {isPro ? (
+              <View style={styles.proActiveBox}>
+                <AppText style={styles.proActiveText}>
+                  {i18n.t("proActive")}
+                </AppText>
+              </View>
+            ) : (
+              <>
+                <GradientButton
+                  icon="star"
+                  title={
+                    price
+                      ? i18n.t("proBuyButton", { price })
+                      : i18n.t("proTitle")
+                  }
+                  onPress={onBuy}
+                  disabled={!price || buying}
+                  style={styles.fullWidthButton}
+                />
+                {price ? null : (
+                  <AppText style={styles.proUnavailable}>
+                    {i18n.t("proUnavailable")}
+                  </AppText>
+                )}
+                {canWatchAd ? (
+                  <OutlineButton
+                    small
+                    icon="play-circle"
+                    title={i18n.t("proWatchAd")}
+                    onPress={onWatchAd}
+                    style={styles.fullWidthButton}
+                  />
+                ) : null}
+                <TouchableOpacity
+                  onPress={onRestore}
+                  hitSlop={8}
+                  style={styles.proRestore}
+                >
+                  <AppText style={styles.proRestoreText}>
+                    {i18n.t("proRestore")}
+                  </AppText>
+                </TouchableOpacity>
+              </>
+            )}
+          </ScrollView>
+        </View>
+      ) : null}
+    </View>
+  </Modal>
+);
+
+// Picks the currency of a single expense (a Pro feature). The amount is
+// converted to the list's currency when the expense is added.
+const CurrencyPickerModal = ({ visible, selected, listCurrency, onSelect, onClose }) => {
+  const [query, setQuery] = useState("");
+  const items = useMemo(() => {
+    const search = query.trim().toLocaleLowerCase();
+    if (!search) return Currencies;
+    return Currencies.filter(
+      (item) =>
+        item.label.toLocaleLowerCase().includes(search) ||
+        item.value.toLocaleLowerCase().includes(search)
+    );
+  }, [query]);
+  return (
+    <Modal
+      visible={visible}
+      transparent
+      animationType="slide"
+      statusBarTranslucent
+      navigationBarTranslucent
+      onRequestClose={onClose}
+    >
+      <KeyboardAvoidingView behavior="padding" style={styles.modalOverlay}>
+        <View style={[styles.dialogCard, styles.currencySheet]}>
+          <AppText style={styles.dialogTitle}>
+            {i18n.t("expenseCurrencyTitle")}
+          </AppText>
+          <AppText style={styles.cardDescription}>
+            {i18n.t("expenseCurrencyHint", { currency: listCurrency })}
+          </AppText>
+          <View style={styles.inputRow}>
+            <AppInput
+              value={query}
+              onChangeText={setQuery}
+              placeholder={i18n.t("searchCurrency")}
+              maxLength={25}
+              style={isRTL ? styles.inputRTL : null}
+            />
+          </View>
+          <FlatList
+            data={items}
+            keyExtractor={(item) => item.value}
+            keyboardShouldPersistTaps="handled"
+            style={styles.currencyList}
+            renderItem={({ item }) => {
+              const active = item.value === selected;
+              return (
+                <TouchableOpacity
+                  onPress={() => {
+                    setQuery("");
+                    onSelect(item.value);
+                  }}
+                  style={[styles.currencyRow, active && styles.currencyRowActive]}
+                >
+                  <AppText style={styles.flex} numberOfLines={1}>
+                    {item.label}
+                  </AppText>
+                  {active ? (
+                    <Feather name="check" size={18} color={PURPLE} />
+                  ) : null}
+                </TouchableOpacity>
+              );
+            }}
+          />
+          <TouchableOpacity
+            onPress={() =>
+              Linking.openURL("https://www.exchangerate-api.com").catch(() => {})
+            }
+          >
+            <AppText style={styles.ratesAttribution}>
+              {i18n.t("ratesAttribution")}
             </AppText>
           </TouchableOpacity>
-        ))}
-      </View>
-    </View>
-  ) : null;
+          <OutlineButton
+            title={i18n.t("close")}
+            onPress={onClose}
+            style={styles.fullWidthButton}
+          />
+        </View>
+      </KeyboardAvoidingView>
+    </Modal>
+  );
+};
 
 const ToastView = ({ toast, bottom }) =>
   toast.message ? (
@@ -1203,6 +1402,24 @@ function Main() {
   // Set when the results were shared, to ask for a review on closing them.
   const sharedResultsRef = useRef(false);
 
+  // Pro: which screen opened the Pro sheet (null while it's closed).
+  const [proReason, setProReason] = useState(null);
+  // Pro: the currency of the next expense (null means the list's currency).
+  const [expenseCurrency, setExpenseCurrency] = useState(null);
+  const [currencyPickerOpen, setCurrencyPickerOpen] = useState(false);
+  const addingExpenseRef = useRef(false);
+  const exportingRef = useRef(false);
+
+  // Rewarded video that unlocks one PDF export for free users. Its ad unit
+  // comes from version.json, so it can be set without a new release.
+  const rewardedRef = useRef(null);
+  const rewardEarnedRef = useRef(false);
+  const exportPdfRef = useRef(null);
+  const [rewardedLoaded, setRewardedLoaded] = useState(false);
+  const [rewardedUnitId, setRewardedUnitId] = useState(
+    __DEV__ ? TestIds.REWARDED : null
+  );
+
   // Ads. adsDisabled is set per device from the admin panel.
   const interstitialRef = useRef(null);
   const [interstitialLoaded, setInterstitialLoaded] = useState(false);
@@ -1219,14 +1436,17 @@ function Main() {
   const [saveShakeStyle, shakeSave] = useShake();
   const [expenseEditShakeStyle, shakeExpenseEdit] = useShake();
   const toast = useToast();
-  const { tips, buyTip, buying } = useTipJar({
-    onThanks: () => {
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      toast.show(i18n.t("tipThanks"));
+  const { isPro, proReady, proPrice, buyPro, restorePro, buying } = usePro({
+    onUnlocked: () => {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(
+        () => {}
+      );
+      toast.show(i18n.t("proUnlocked"));
     },
-    onPending: () => toast.show(i18n.t("tipPending")),
+    onPending: () => toast.show(i18n.t("proPending")),
     onError: () => toast.show(i18n.t("tipError")),
   });
+  const adsOff = adsDisabled || isPro;
 
   const currencySymbol = findCurrency(currencyCode)?.symbol ?? currencyCode;
   const formatMoney = (amount) => `${currencySymbol}${formatAmount(amount)}`;
@@ -1235,7 +1455,10 @@ function Main() {
     [friends, selectedIds]
   );
   const appReady =
-    (fontsLoaded || !!fontError) && trackingPermissionProcessEnd && draftLoaded;
+    (fontsLoaded || !!fontError) &&
+    trackingPermissionProcessEnd &&
+    draftLoaded &&
+    proReady;
 
   // Restores the list from the last session, so closing the app (or Android
   // killing it in the background) never loses the expenses entered so far.
@@ -1305,6 +1528,15 @@ function Main() {
           "https://itamarn01.github.io/Juba-backend/components/version.json",
           { timeout: 10000 }
         );
+        const rewardedUnit = response.data?.rewardedAdUnitAndroid;
+        if (
+          !__DEV__ &&
+          isAndroid &&
+          typeof rewardedUnit === "string" &&
+          rewardedUnit.startsWith("ca-app-pub-")
+        ) {
+          setRewardedUnitId(rewardedUnit);
+        }
         const latestVersion =
           Platform.OS === "ios"
             ? response.data.iosUpdatedVersion
@@ -1416,7 +1648,7 @@ function Main() {
   }, [appReady]);
 
   useEffect(() => {
-    if (!trackingPermissionProcessEnd || adsDisabled) return;
+    if (!trackingPermissionProcessEnd || adsOff) return;
     const interstitial = InterstitialAd.createForAdRequest(
       adUnitIdInterstitial,
       {
@@ -1460,7 +1692,51 @@ function Main() {
       interstitialRef.current = null;
       setInterstitialLoaded(false);
     };
-  }, [isTrackingPermission, trackingPermissionProcessEnd, adsDisabled]);
+  }, [isTrackingPermission, trackingPermissionProcessEnd, adsOff]);
+
+  useEffect(() => {
+    if (!trackingPermissionProcessEnd || adsOff || !rewardedUnitId) return;
+    const rewarded = RewardedAd.createForAdRequest(rewardedUnitId, {
+      keywords: adKeywords,
+      requestNonPersonalizedAdsOnly: !isTrackingPermission,
+    });
+    rewardedRef.current = rewarded;
+    let retryTimer = null;
+    const unsubscribers = [
+      rewarded.addAdEventListener(RewardedAdEventType.LOADED, () =>
+        setRewardedLoaded(true)
+      ),
+      rewarded.addAdEventListener(RewardedAdEventType.EARNED_REWARD, () => {
+        rewardEarnedRef.current = true;
+      }),
+      rewarded.addAdEventListener(AdEventType.CLOSED, () => {
+        setRewardedLoaded(false);
+        rewarded.load();
+        if (rewardEarnedRef.current) {
+          rewardEarnedRef.current = false;
+          exportPdfRef.current?.();
+        }
+      }),
+      rewarded.addAdEventListener(AdEventType.ERROR, (error) => {
+        console.log("Rewarded error:", error);
+        setRewardedLoaded(false);
+        clearTimeout(retryTimer);
+        retryTimer = setTimeout(() => rewarded.load(), 60000);
+      }),
+    ];
+    rewarded.load();
+    return () => {
+      clearTimeout(retryTimer);
+      unsubscribers.forEach((unsubscribe) => unsubscribe());
+      rewardedRef.current = null;
+      setRewardedLoaded(false);
+    };
+  }, [isTrackingPermission, trackingPermissionProcessEnd, adsOff, rewardedUnitId]);
+
+  // Expense currencies are a Pro feature.
+  useEffect(() => {
+    if (!isPro) setExpenseCurrency(null);
+  }, [isPro]);
 
   useEffect(() => {
     if (!resultsVisible) return;
@@ -1564,11 +1840,16 @@ function Main() {
     ]);
   };
 
-  const addExpense = () => {
+  const failExpense = (message) => {
+    setExpenseError(message);
+    shakeExpense();
+  };
+
+  const addExpense = async () => {
+    if (addingExpenseRef.current) return;
     const amount = parseAmount(expenseAmount);
     if (!payerId || amount === null) {
-      setExpenseError(i18n.t("errorInvalidExpense"));
-      shakeExpense();
+      failExpense(i18n.t("errorInvalidExpense"));
       return;
     }
     const expense = { id: newId(), amount };
@@ -1579,11 +1860,29 @@ function Main() {
         .map((friend) => friend.id)
         .filter((id) => splitIds.includes(id));
       if (splitWith.length === 0) {
-        setExpenseError(i18n.t("errorNoSplit"));
-        shakeExpense();
+        failExpense(i18n.t("errorNoSplit"));
         return;
       }
       if (splitWith.length < friends.length) expense.splitWith = splitWith;
+    }
+    // Pro: an expense in another currency is converted to the list's currency
+    // at today's rate, and the original amount is kept for display.
+    const foreignCurrency =
+      expenseCurrency && expenseCurrency !== currencyCode ? expenseCurrency : null;
+    if (foreignCurrency) {
+      addingExpenseRef.current = true;
+      const rate = await getRate(foreignCurrency, currencyCode);
+      addingExpenseRef.current = false;
+      if (!rate) {
+        failExpense(i18n.t("errorNoRate"));
+        return;
+      }
+      expense.amount = Math.round(amount * rate * 100) / 100;
+      if (expense.amount <= 0) {
+        failExpense(i18n.t("errorInvalidExpense"));
+        return;
+      }
+      expense.original = { amount, currency: foreignCurrency };
     }
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     setFriends((prev) =>
@@ -1649,6 +1948,8 @@ function Main() {
       payerId: friend.id,
       expenseId: expense.id,
       amount: String(expense.amount),
+      initialAmount: String(expense.amount),
+      original: expense.original ?? null,
       description: expense.description ?? "",
       ids: getSplitWith(expense) ?? friends.map((item) => item.id),
     });
@@ -1682,6 +1983,10 @@ function Main() {
     const description = edit.description.trim();
     if (description) expense.description = description;
     if (splitWith.length < friends.length) expense.splitWith = splitWith;
+    // A converted amount that wasn't changed keeps its original currency.
+    if (edit.original && edit.amount === edit.initialAmount) {
+      expense.original = edit.original;
+    }
     setFriends((prev) =>
       prev.map((friend) => {
         if (edit.payerId === edit.friendId && friend.id === edit.friendId) {
@@ -1775,7 +2080,7 @@ function Main() {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
     const interstitial = interstitialRef.current;
     if (
-      !adsDisabled &&
+      !adsOff &&
       interstitialLoaded &&
       interstitial &&
       shouldShowInterstitial()
@@ -1857,6 +2162,92 @@ function Main() {
       if (!result?.dismissedAction) countShare();
     } catch (error) {
       console.log("Error recommending the app:", error);
+    }
+  };
+
+  const formatOriginal = (original) =>
+    `${formatAmount(original.amount)} ${original.currency}`;
+
+  const openPro = (reason) => {
+    Keyboard.dismiss();
+    setProReason(reason);
+  };
+
+  const restorePurchase = async () => {
+    const owned = await restorePro();
+    toast.show(
+      i18n.t(
+        owned ? "proRestored" : owned === false ? "proNothingToRestore" : "tipError"
+      )
+    );
+  };
+
+  const exportPdf = async () => {
+    if (exportingRef.current) return;
+    exportingRef.current = true;
+    try {
+      const uri = await createReportPdf({
+        t: (key, options) => i18n.t(key, options),
+        isRTL,
+        listName: currentListName,
+        dateText: new Date().toLocaleDateString(),
+        friends,
+        selectedIds,
+        results,
+        formatMoney,
+        formatOriginal,
+      });
+      const result = await Share.open({
+        url: uri,
+        type: "application/pdf",
+        title: i18n.t("proPdfTitle"),
+        failOnCancel: false,
+      });
+      if (!result?.dismissedAction) {
+        sharedResultsRef.current = true;
+        countShare();
+      }
+    } catch (error) {
+      console.log("Error exporting the PDF:", error);
+      toast.show(i18n.t("pdfError"));
+    } finally {
+      exportingRef.current = false;
+    }
+  };
+  exportPdfRef.current = exportPdf;
+
+  const onPdfPress = () => {
+    if (isPro) {
+      exportPdf();
+    } else {
+      openPro("pdf");
+    }
+  };
+
+  // Free users can watch a rewarded video for one PDF export, which starts
+  // when the video is closed after earning the reward.
+  const watchAdForPdf = async () => {
+    const rewarded = rewardedRef.current;
+    setProReason(null);
+    if (!rewarded || !rewardedLoaded) {
+      toast.show(i18n.t("videoNotReady"));
+      return;
+    }
+    rewardEarnedRef.current = false;
+    try {
+      await rewarded.show();
+    } catch (error) {
+      console.log("Error showing the rewarded video:", error);
+      toast.show(i18n.t("videoNotReady"));
+    }
+  };
+
+  const onExpenseCurrencyPress = () => {
+    if (isPro) {
+      Keyboard.dismiss();
+      setCurrencyPickerOpen(true);
+    } else {
+      openPro("currency");
     }
   };
 
@@ -2085,13 +2476,27 @@ function Main() {
         })}
       </View>
       <Animated.View style={[styles.inputRow, expenseShakeStyle]}>
+        <TouchableOpacity
+          onPress={onExpenseCurrencyPress}
+          accessibilityLabel={i18n.t("expenseCurrencyTitle")}
+          style={styles.currencyButton}
+        >
+          <AppText style={styles.currencyButtonText}>
+            {expenseCurrency ?? currencyCode}
+          </AppText>
+          <Feather
+            name={isPro ? "chevron-down" : "lock"}
+            size={isPro ? 16 : 12}
+            color={PURPLE}
+          />
+        </TouchableOpacity>
         <AppInput
           value={expenseAmount}
           onChangeText={(text) => {
             setExpenseAmount(text);
             setExpenseError("");
           }}
-          placeholder={`${i18n.t("expenseAmountPlaceholder")} (${currencySymbol})`}
+          placeholder={i18n.t("expenseAmountPlaceholder")}
           keyboardType="decimal-pad"
           maxLength={12}
           returnKeyType="next"
@@ -2110,6 +2515,11 @@ function Main() {
           style={[styles.inputRowSecond, inputDirectionStyle]}
         />
       </Animated.View>
+      {expenseCurrency && expenseCurrency !== currencyCode ? (
+        <AppText style={styles.conversionHint}>
+          {i18n.t("expenseCurrencyHint", { currency: currencyCode })}
+        </AppText>
+      ) : null}
       <TouchableOpacity
         onPress={toggleSplitOpen}
         hitSlop={6}
@@ -2184,6 +2594,13 @@ function Main() {
                     <AppText numberOfLines={1}>
                       {expense.description || i18n.t("generalExpense")}
                     </AppText>
+                    {expense.original ? (
+                      <AppText style={styles.expenseSharedBy} numberOfLines={1}>
+                        {i18n.t("paidOriginal", {
+                          amount: formatOriginal(expense.original),
+                        })}
+                      </AppText>
+                    ) : null}
                     {splitWith ? (
                       <AppText style={styles.expenseSharedBy} numberOfLines={2}>
                         {i18n.t("sharedBy", {
@@ -2340,6 +2757,14 @@ function Main() {
             { maxHeight: windowHeight - insets.top - insets.bottom - 32 },
           ]}
         >
+          <TouchableOpacity
+            onPress={closeResults}
+            hitSlop={8}
+            accessibilityLabel={i18n.t("close")}
+            style={styles.resultsClose}
+          >
+            <Feather name="x" size={20} color="#616161" />
+          </TouchableOpacity>
           <ScrollView
             style={styles.resultsScroll}
             contentContainerStyle={styles.resultsContent}
@@ -2352,7 +2777,9 @@ function Main() {
               listName={currentListName}
               animate
             />
-            <TipJarCard tips={tips} onBuy={buyTip} buying={buying} />
+            {!isPro && proPrice ? (
+              <ProCard price={proPrice} onPress={() => openPro("results")} />
+            ) : null}
           </ScrollView>
 
           <View style={styles.dialogButtonsRow}>
@@ -2365,15 +2792,16 @@ function Main() {
             />
             <OutlineButton
               small
-              icon="save"
-              title={i18n.t("saveList")}
-              onPress={openSaveModal}
+              icon={isPro ? "file-text" : "lock"}
+              title={i18n.t("exportPdf")}
+              onPress={onPdfPress}
               style={styles.flexButton}
             />
             <OutlineButton
               small
-              title={i18n.t("close")}
-              onPress={closeResults}
+              icon="save"
+              title={i18n.t("saveList")}
+              onPress={openSaveModal}
               style={styles.flexButton}
             />
           </View>
@@ -2585,7 +3013,7 @@ function Main() {
     );
   }
 
-  const showBanner = trackingPermissionProcessEnd && !adsDisabled;
+  const showBanner = trackingPermissionProcessEnd && !adsOff;
   const banner = (unitId) =>
     showBanner ? (
       <View style={[styles.banner, { paddingBottom: insets.bottom }]}>
@@ -2620,6 +3048,21 @@ function Main() {
           style={[styles.headerRecommendButton, { top: insets.top + 10 }]}
         >
           <Feather name="user-plus" size={24} color="white" />
+        </TouchableOpacity>
+        <TouchableOpacity
+          onPress={() => openPro("header")}
+          hitSlop={8}
+          accessibilityLabel={i18n.t("proTitle")}
+          style={[
+            styles.headerProButton,
+            isPro && styles.headerProButtonActive,
+            { top: insets.top + 10 },
+          ]}
+        >
+          <Feather name="star" size={12} color={isPro ? "white" : PURPLE} />
+          <AppText style={[styles.headerProText, isPro && { color: "white" }]}>
+            PRO
+          </AppText>
         </TouchableOpacity>
         <AppText style={styles.headerTitle}>JUBA</AppText>
         <AppText style={styles.headerSubtitle}>
@@ -2755,6 +3198,28 @@ function Main() {
         onSave={saveExpenseEdit}
         onDelete={deleteEditedExpense}
         onClose={() => setExpenseEdit(null)}
+      />
+      <CurrencyPickerModal
+        visible={currencyPickerOpen}
+        selected={expenseCurrency ?? currencyCode}
+        listCurrency={currencyCode}
+        onSelect={(code) => {
+          setExpenseCurrency(code === currencyCode ? null : code);
+          setExpenseError("");
+          setCurrencyPickerOpen(false);
+        }}
+        onClose={() => setCurrencyPickerOpen(false)}
+      />
+      <ProModal
+        visible={proReason !== null}
+        isPro={isPro}
+        price={proPrice}
+        buying={buying}
+        onBuy={buyPro}
+        onRestore={restorePurchase}
+        canWatchAd={proReason === "pdf" && rewardedLoaded}
+        onWatchAd={watchAdForPdf}
+        onClose={() => setProReason(null)}
       />
       <SaveListModal
         visible={saveModalVisible && !resultsVisible}
@@ -3261,6 +3726,9 @@ const styles = StyleSheet.create({
     flex: 1,
     marginHorizontal: 4,
   },
+  disabled: {
+    opacity: 0.5,
+  },
   modalOverlay: {
     flex: 1,
     justifyContent: "center",
@@ -3558,51 +4026,196 @@ const styles = StyleSheet.create({
     color: "#aaa",
     textAlign: "center",
   },
-  tipCard: {
-    marginHorizontal: 12,
-    marginTop: 28,
+  proPromo: {
+    flexDirection: "row",
+    alignItems: "center",
+    marginHorizontal: 8,
+    marginTop: 24,
     marginBottom: 8,
-    padding: 14,
+    padding: 12,
     borderRadius: 14,
     borderWidth: 1,
     borderColor: "#E9D7EE",
     backgroundColor: "#FBF6FC",
   },
-  tipTitle: {
+  proPromoIcon: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: PURPLE,
+    justifyContent: "center",
+    alignItems: "center",
+    marginEnd: 10,
+  },
+  proPromoTitle: {
     color: PURPLE,
-    fontSize: 17,
+    fontSize: 15,
+  },
+  proPromoDesc: {
+    color: "#757575",
+    fontSize: 12,
+    marginTop: 2,
+    marginEnd: 8,
+  },
+  proSheet: {
+    backgroundColor: "white",
+    borderRadius: 20,
+    width: "92%",
+    maxHeight: "90%",
+    overflow: "hidden",
+    elevation: 8,
+  },
+  proHeader: {
+    alignItems: "center",
+    paddingTop: 26,
+    paddingBottom: 20,
+    paddingHorizontal: 20,
+  },
+  proClose: {
+    position: "absolute",
+    top: 12,
+    end: 12,
+  },
+  proStar: {
+    width: 64,
+    height: 64,
+    borderRadius: 32,
+    backgroundColor: "white",
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  proTitle: {
+    color: "white",
+    fontSize: 28,
+    marginTop: 10,
+  },
+  proSubtitle: {
+    color: "white",
+    opacity: 0.9,
+    fontSize: 15,
+    marginTop: 2,
     textAlign: "center",
   },
-  tipDescription: {
-    color: "grey",
+  proBody: {
+    padding: 18,
+  },
+  proFeature: {
+    flexDirection: "row",
+    alignItems: "center",
+    marginBottom: 14,
+  },
+  proFeatureIcon: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: "#F3E6F8",
+    justifyContent: "center",
+    alignItems: "center",
+    marginEnd: 12,
+  },
+  proFeatureTitle: {
+    fontSize: 16,
+  },
+  proActiveBox: {
+    marginTop: 6,
+    padding: 14,
+    borderRadius: 12,
+    backgroundColor: "#E8F5E9",
+    alignItems: "center",
+  },
+  proActiveText: {
+    color: "#2E7D32",
+    fontSize: 16,
+  },
+  proUnavailable: {
+    color: "#757575",
     fontSize: 13,
     textAlign: "center",
-    marginTop: 4,
+    marginTop: 8,
   },
-  tipButtonsRow: {
+  proRestore: {
+    alignSelf: "center",
+    marginTop: 14,
+  },
+  proRestoreText: {
+    color: PURPLE,
+    textDecorationLine: "underline",
+  },
+  headerProButton: {
+    position: "absolute",
+    end: 52,
     flexDirection: "row",
-    justifyContent: "center",
-    marginTop: 12,
-  },
-  tipButton: {
-    flex: 1,
     alignItems: "center",
-    marginHorizontal: 4,
-    paddingVertical: 10,
+    backgroundColor: "white",
+    borderRadius: 14,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+  },
+  headerProButtonActive: {
+    backgroundColor: "rgba(255, 255, 255, 0.22)",
+  },
+  headerProText: {
+    color: PURPLE,
+    fontSize: 13,
+    fontWeight: "bold",
+    marginStart: 4,
+  },
+  currencySheet: {
+    maxHeight: "85%",
+  },
+  currencyList: {
+    marginTop: 10,
+    flexGrow: 0,
+    flexShrink: 1,
+  },
+  currencyRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingVertical: 11,
+    paddingHorizontal: 8,
+    borderRadius: 8,
+  },
+  currencyRowActive: {
+    backgroundColor: "#F3E6F8",
+  },
+  ratesAttribution: {
+    color: "#9E9E9E",
+    fontSize: 11,
+    textAlign: "center",
+    marginTop: 8,
+    textDecorationLine: "underline",
+  },
+  currencyButton: {
+    height: 48,
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: 10,
+    marginEnd: 8,
     borderRadius: 12,
     borderWidth: 1,
-    borderColor: PURPLE,
-    backgroundColor: "white",
+    borderColor: "#CECECE",
+    backgroundColor: "#FBF6FC",
   },
-  tipButtonDisabled: {
-    opacity: 0.5,
-  },
-  tipButtonIcon: {
-    fontSize: 20,
-  },
-  tipButtonPrice: {
-    marginTop: 4,
-    fontSize: 14,
+  currencyButtonText: {
     color: PURPLE,
+    fontSize: 14,
+    marginEnd: 4,
+  },
+  conversionHint: {
+    color: PURPLE,
+    fontSize: 12,
+    marginTop: 6,
+  },
+  resultsClose: {
+    position: "absolute",
+    top: 10,
+    end: 10,
+    zIndex: 2,
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: "#F2F2F2",
+    justifyContent: "center",
+    alignItems: "center",
   },
 });
