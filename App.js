@@ -87,6 +87,7 @@ import {
 import { usePro } from "./components/pro";
 import { getRate } from "./components/exchangeRates";
 import { createReportPdf } from "./components/pdfReport";
+import { startAnalytics, track } from "./components/analytics";
 
 SplashScreen.preventAutoHideAsync();
 const windowWidth = Dimensions.get("window").width;
@@ -1445,13 +1446,17 @@ function Main() {
   const toast = useToast();
   const { isPro, proReady, proPrice, buyPro, restorePro, buying } = usePro({
     onUnlocked: () => {
+      track("pro_purchased");
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(
         () => {}
       );
       toast.show(i18n.t("proUnlocked"));
     },
     onPending: () => toast.show(i18n.t("proPending")),
-    onError: () => toast.show(i18n.t("tipError")),
+    onError: (error) => {
+      track("pro_purchase_failed", { code: String(error?.code ?? "").slice(0, 40) });
+      toast.show(i18n.t("tipError"));
+    },
   });
   const adsOff = adsDisabled || isPro;
 
@@ -1470,7 +1475,9 @@ function Main() {
   // Restores the list from the last session, so closing the app (or Android
   // killing it in the background) never loses the expenses entered so far.
   useEffect(() => {
+    startAnalytics();
     loadDraft().then((draft) => {
+      track("app_open", draft ? { restored_list: true } : undefined);
       if (draft) {
         draftRestoredRef.current = true;
         const friendIds = draft.friends.map((friend) => friend.id);
@@ -1676,6 +1683,7 @@ function Main() {
       } catch (error) {
         console.log("Error checking the intro:", error);
       }
+      track("intro_shown");
       setShowDescription(true);
     })();
   }, [appReady]);
@@ -1740,6 +1748,7 @@ function Main() {
         setRewardedLoaded(true)
       ),
       rewarded.addAdEventListener(RewardedAdEventType.EARNED_REWARD, () => {
+        track("rewarded_watched");
         rewardEarnedRef.current = true;
       }),
       rewarded.addAdEventListener(AdEventType.CLOSED, () => {
@@ -1747,7 +1756,7 @@ function Main() {
         rewarded.load();
         if (rewardEarnedRef.current) {
           rewardEarnedRef.current = false;
-          exportPdfRef.current?.();
+          exportPdfRef.current?.("reward");
         }
       }),
       rewarded.addAdEventListener(AdEventType.ERROR, (error) => {
@@ -1834,6 +1843,7 @@ function Main() {
       return;
     }
     const friend = { id: newId(), name, expenses: [] };
+    track("friend_added", { friends: friends.length + 1 });
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     setFriends((prev) => [...prev, friend]);
     setSelectedIds((prev) => [...prev, friend.id]);
@@ -1851,6 +1861,7 @@ function Main() {
         const remaining = splitWith.filter((id) => id !== friend.id);
         return remaining.length > 0 ? { ...rest, splitWith: remaining } : rest;
       };
+      track("friend_removed");
       animateNextLayout();
       setFriends((prev) =>
         prev
@@ -1917,6 +1928,11 @@ function Main() {
       }
       expense.original = { amount, currency: foreignCurrency };
     }
+    track("expense_added", {
+      foreign: !!foreignCurrency,
+      split: !!expense.splitWith,
+      described: !!expense.description,
+    });
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     setFriends((prev) =>
       prev.map((friend) =>
@@ -1948,9 +1964,11 @@ function Main() {
           : item
       )
     );
+    track("expense_deleted");
     toast.show(i18n.t("expenseDeleted"), {
       label: i18n.t("undoButton"),
-      onPress: () =>
+      onPress: () => {
+        track("expense_undo");
         setFriends((prev) =>
           prev.map((item) => {
             if (item.id !== friendId) return item;
@@ -1959,7 +1977,8 @@ function Main() {
             expenses.splice(Math.min(index, expenses.length), 0, expense);
             return { ...item, expenses };
           })
-        ),
+        );
+      },
     });
   };
 
@@ -2043,6 +2062,10 @@ function Main() {
         return friend;
       })
     );
+    track("expense_edited", {
+      payer: edit.payerId !== edit.friendId,
+      amount: edit.amount !== edit.initialAmount,
+    });
     setExpenseEdit(null);
   };
 
@@ -2086,6 +2109,7 @@ function Main() {
       failStep(i18n.t("errorNoExpenses"));
       return;
     }
+    track("step", { to: currentStep + 1 });
     goToStep(currentStep + 1);
   };
 
@@ -2112,12 +2136,17 @@ function Main() {
     setStepError("");
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
     const interstitial = interstitialRef.current;
-    if (
-      !adsOff &&
-      interstitialLoaded &&
-      interstitial &&
-      shouldShowInterstitial()
-    ) {
+    const showAd =
+      !adsOff && interstitialLoaded && !!interstitial && shouldShowInterstitial();
+    track("calculate", {
+      friends: friends.length,
+      participants: selectedIds.length,
+      expenses: friends.reduce((sum, friend) => sum + friend.expenses.length, 0),
+      transfers: results.transfers.length,
+      ad: showAd,
+      pro: isPro,
+    });
+    if (showAd) {
       awaitingAdRef.current = true;
       lastInterstitialAtRef.current = Date.now();
       try {
@@ -2170,6 +2199,7 @@ function Main() {
         failOnCancel: false,
       });
       if (result?.dismissedAction) return;
+      track("results_shared");
       sharedResultsRef.current = true;
       countShare();
     } catch (error) {
@@ -2192,7 +2222,10 @@ function Main() {
         title: i18n.t("recommendApp"),
         failOnCancel: false,
       });
-      if (!result?.dismissedAction) countShare();
+      if (!result?.dismissedAction) {
+        track("invite_shared");
+        countShare();
+      }
     } catch (error) {
       console.log("Error recommending the app:", error);
     }
@@ -2202,12 +2235,14 @@ function Main() {
     `${formatAmount(original.amount)} ${original.currency}`;
 
   const openPro = (reason) => {
+    track("pro_viewed", { reason });
     Keyboard.dismiss();
     setProReason(reason);
   };
 
   const restorePurchase = async () => {
     const owned = await restorePro();
+    track("pro_restored", { found: owned === true });
     toast.show(
       i18n.t(
         owned ? "proRestored" : owned === false ? "proNothingToRestore" : "tipError"
@@ -2215,7 +2250,7 @@ function Main() {
     );
   };
 
-  const exportPdf = async () => {
+  const exportPdf = async (via = "pro") => {
     if (exportingRef.current) return;
     exportingRef.current = true;
     try {
@@ -2236,6 +2271,7 @@ function Main() {
         title: i18n.t("proPdfTitle"),
         failOnCancel: false,
       });
+      track("pdf_exported", { via, shared: !result?.dismissedAction });
       if (!result?.dismissedAction) {
         sharedResultsRef.current = true;
         countShare();
@@ -2285,6 +2321,7 @@ function Main() {
   };
 
   const resetList = () => {
+    if (friends.length > 0) track("new_list");
     setFriends([]);
     setSelectedIds([]);
     setCurrentListName("");
@@ -2348,6 +2385,7 @@ function Main() {
       setSavedLists(updated);
       setCurrentListName(name);
       setSaveModalVisible(false);
+      track("list_saved", { lists: updated.length });
       toast.show(i18n.t("listSaved"));
     } catch (error) {
       console.log("Error saving list:", error);
@@ -2380,6 +2418,7 @@ function Main() {
         loadedFriends.some((friend) => friend.expenses.length > 0);
       goToStep(complete ? 3 : 1);
       setSavedListsVisible(false);
+      track("list_loaded");
       toast.show(i18n.t("listLoaded"));
     };
     if (friends.length === 0) {
@@ -3128,6 +3167,7 @@ function Main() {
             setOpen={setCurrencyOpen}
             value={currencyCode}
             setValue={setCurrencyCode}
+            onSelectItem={(item) => track("currency_changed", { code: item?.value })}
             items={Currencies}
             listMode="MODAL"
             searchable
@@ -3255,6 +3295,7 @@ function Main() {
         selected={expenseCurrency ?? currencyCode}
         listCurrency={currencyCode}
         onSelect={(code) => {
+          track("expense_currency", { code });
           setExpenseCurrency(code === currencyCode ? null : code);
           setExpenseError("");
           setCurrencyPickerOpen(false);
@@ -3266,7 +3307,10 @@ function Main() {
         isPro={isPro}
         price={proPrice}
         buying={buying}
-        onBuy={buyPro}
+        onBuy={() => {
+          track("pro_purchase_started", { reason: proReason });
+          buyPro();
+        }}
         onRestore={restorePurchase}
         canWatchAd={proReason === "pdf" && rewardedLoaded}
         onWatchAd={watchAdForPdf}

@@ -13,9 +13,9 @@ const SUPABASE_ANON_KEY = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY;
 const DEVICE_ID_KEY = "deviceId";
 const ADS_DISABLED_KEY = "adsDisabled";
 
-const isConfigured = () => !!SUPABASE_URL && !!SUPABASE_ANON_KEY;
+export const isConfigured = () => !!SUPABASE_URL && !!SUPABASE_ANON_KEY;
 
-const callRpc = (name, params) =>
+export const callRpc = (name, params) =>
   axios.post(`${SUPABASE_URL}/rest/v1/rpc/${name}`, params, {
     timeout: 10000,
     headers: {
