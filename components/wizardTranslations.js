@@ -145,6 +145,8 @@ const WizardTranslations = {
     errorNoRate: "Couldn't get the exchange rate. Check your connection and try again",
     paidOriginal: "Paid %{amount}",
     videoNotReady: "The video isn't ready yet. Please try again in a moment",
+    privacyPolicy: "Privacy Policy",
+    privacySettings: "Privacy settings",
   },
   he: {
     searchCurrency: "חפש מטבע",
@@ -289,6 +291,8 @@ const WizardTranslations = {
     errorNoRate: "לא ניתן לקבל את שער ההמרה. בדקו את החיבור ונסו שוב",
     paidOriginal: "שולם %{amount}",
     videoNotReady: "הסרטון עוד לא מוכן. נסו שוב בעוד רגע",
+    privacyPolicy: "מדיניות פרטיות",
+    privacySettings: "הגדרות פרטיות",
   },
   es: {
     searchCurrency: "Buscar moneda",
@@ -433,6 +437,8 @@ const WizardTranslations = {
     errorNoRate: "No se pudo obtener el tipo de cambio. Revisa tu conexión e inténtalo de nuevo",
     paidOriginal: "Pagado %{amount}",
     videoNotReady: "El video aún no está listo. Inténtalo en un momento",
+    privacyPolicy: "Política de privacidad",
+    privacySettings: "Configuración de privacidad",
   },
   fr: {
     searchCurrency: "Rechercher une devise",
@@ -577,6 +583,8 @@ const WizardTranslations = {
     errorNoRate: "Impossible d'obtenir le taux de change. Vérifiez votre connexion et réessayez",
     paidOriginal: "Payé %{amount}",
     videoNotReady: "La vidéo n'est pas encore prête. Réessayez dans un instant",
+    privacyPolicy: "Politique de confidentialité",
+    privacySettings: "Paramètres de confidentialité",
   },
   it: {
     searchCurrency: "Cerca valuta",
@@ -721,6 +729,8 @@ const WizardTranslations = {
     errorNoRate: "Impossibile ottenere il tasso di cambio. Controlla la connessione e riprova",
     paidOriginal: "Pagato %{amount}",
     videoNotReady: "Il video non è ancora pronto. Riprova tra un momento",
+    privacyPolicy: "Informativa sulla privacy",
+    privacySettings: "Impostazioni privacy",
   },
   de: {
     searchCurrency: "Währung suchen",
@@ -865,6 +875,8 @@ const WizardTranslations = {
     errorNoRate: "Wechselkurs konnte nicht geladen werden. Prüfe deine Verbindung und versuche es erneut",
     paidOriginal: "Bezahlt %{amount}",
     videoNotReady: "Das Video ist noch nicht bereit. Bitte gleich erneut versuchen",
+    privacyPolicy: "Datenschutzerklärung",
+    privacySettings: "Datenschutzeinstellungen",
   },
   zh: {
     searchCurrency: "搜索货币",
@@ -1009,6 +1021,8 @@ const WizardTranslations = {
     errorNoRate: "无法获取汇率，请检查网络后重试",
     paidOriginal: "已付 %{amount}",
     videoNotReady: "视频尚未准备好，请稍后再试",
+    privacyPolicy: "隐私政策",
+    privacySettings: "隐私设置",
   },
   ja: {
     searchCurrency: "通貨を検索",
@@ -1153,6 +1167,8 @@ const WizardTranslations = {
     errorNoRate: "為替レートを取得できませんでした。接続を確認してもう一度お試しください",
     paidOriginal: "支払い %{amount}",
     videoNotReady: "動画の準備がまだできていません。少し待ってからお試しください",
+    privacyPolicy: "プライバシーポリシー",
+    privacySettings: "プライバシー設定",
   },
   ko: {
     searchCurrency: "통화 검색",
@@ -1297,6 +1313,8 @@ const WizardTranslations = {
     errorNoRate: "환율을 가져올 수 없습니다. 연결을 확인하고 다시 시도하세요",
     paidOriginal: "지불 %{amount}",
     videoNotReady: "동영상이 아직 준비되지 않았습니다. 잠시 후 다시 시도하세요",
+    privacyPolicy: "개인정보처리방침",
+    privacySettings: "개인정보 설정",
   },
   pt: {
     searchCurrency: "Pesquisar moeda",
@@ -1441,6 +1459,8 @@ const WizardTranslations = {
     errorNoRate: "Não foi possível obter a cotação. Verifique sua conexão e tente novamente",
     paidOriginal: "Pago %{amount}",
     videoNotReady: "O vídeo ainda não está pronto. Tente novamente em instantes",
+    privacyPolicy: "Política de Privacidade",
+    privacySettings: "Configurações de privacidade",
   },
   ru: {
     searchCurrency: "Поиск валюты",
@@ -1585,6 +1605,8 @@ const WizardTranslations = {
     errorNoRate: "Не удалось получить курс. Проверьте подключение и попробуйте снова",
     paidOriginal: "Оплачено %{amount}",
     videoNotReady: "Видео ещё не готово. Попробуйте через минуту",
+    privacyPolicy: "Политика конфиденциальности",
+    privacySettings: "Настройки конфиденциальности",
   },
   hi: {
     searchCurrency: "मुद्रा खोजें",
@@ -1729,6 +1751,8 @@ const WizardTranslations = {
     errorNoRate: "विनिमय दर नहीं मिल सकी। कनेक्शन जाँचें और फिर कोशिश करें",
     paidOriginal: "चुकाया %{amount}",
     videoNotReady: "वीडियो अभी तैयार नहीं है। थोड़ी देर में फिर कोशिश करें",
+    privacyPolicy: "गोपनीयता नीति",
+    privacySettings: "गोपनीयता सेटिंग्स",
   },
   tr: {
     searchCurrency: "Para birimi ara",
@@ -1873,6 +1897,8 @@ const WizardTranslations = {
     errorNoRate: "Döviz kuru alınamadı. Bağlantını kontrol edip tekrar dene",
     paidOriginal: "Ödendi %{amount}",
     videoNotReady: "Video henüz hazır değil. Biraz sonra tekrar dene",
+    privacyPolicy: "Gizlilik Politikası",
+    privacySettings: "Gizlilik ayarları",
   },
 };
 
