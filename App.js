@@ -23,6 +23,9 @@ import {
   Alert,
   Linking,
   Animated,
+  Easing,
+  LayoutAnimation,
+  Pressable,
   InputAccessoryView,
   BackHandler,
   DevSettings,
@@ -41,7 +44,7 @@ import Share from "react-native-share";
 import * as StoreReview from "expo-store-review";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { I18n } from "i18n-js";
-import { Feather, MaterialIcons, FontAwesome } from "@expo/vector-icons";
+import { Feather } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
 import { getLocales } from "expo-localization";
 import { useFonts } from "expo-font";
@@ -89,6 +92,7 @@ const moderateScale = (size, factor = 0.5) =>
   size + (horizontalScale(size) - size) * factor;
 
 const PURPLE = "#88209B";
+const DANGER = "#E53935";
 const GRADIENT = ["#BD1865", "#88209B"];
 
 let { languageCode, currencyCode: localeCurrencyCode } = getLocales()[0];
@@ -320,8 +324,130 @@ const AppInput = forwardRef(({ style, ...props }, ref) => (
   />
 ));
 
+// Animates the layout change caused by the next state update: rows that are
+// removed fade out and the rows below slide into place.
+const animateNextLayout = () => {
+  try {
+    LayoutAnimation.configureNext({
+      duration: 220,
+      update: { type: LayoutAnimation.Types.easeInEaseOut },
+      delete: {
+        type: LayoutAnimation.Types.easeInEaseOut,
+        property: LayoutAnimation.Properties.opacity,
+      },
+    });
+  } catch (error) {
+    console.log("Error animating layout:", error);
+  }
+};
+
+// Shrinks slightly while pressed and springs back, like a physical button.
+const PressScale = ({ onPress, style, innerStyle, disabled, children, ...props }) => {
+  const scale = useRef(new Animated.Value(1)).current;
+  const springTo = (toValue) =>
+    Animated.spring(scale, {
+      toValue,
+      speed: 40,
+      bounciness: toValue === 1 ? 8 : 0,
+      useNativeDriver: true,
+    }).start();
+  return (
+    <Pressable
+      onPress={onPress}
+      onPressIn={() => springTo(0.95)}
+      onPressOut={() => springTo(1)}
+      disabled={disabled}
+      style={style}
+      {...props}
+    >
+      <Animated.View style={[innerStyle, { transform: [{ scale }] }]}>
+        {children}
+      </Animated.View>
+    </Pressable>
+  );
+};
+
+// Fades and slides its content in when it first appears.
+const FadeIn = ({ delay = 0, from = 10, animate = true, style, children }) => {
+  const progress = useRef(new Animated.Value(animate ? 0 : 1)).current;
+  useEffect(() => {
+    if (!animate) return;
+    Animated.timing(progress, {
+      toValue: 1,
+      duration: 260,
+      delay,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start();
+  }, []);
+  return (
+    <Animated.View
+      style={[
+        style,
+        {
+          opacity: progress,
+          transform: [
+            {
+              translateY: progress.interpolate({
+                inputRange: [0, 1],
+                outputRange: [from, 0],
+              }),
+            },
+          ],
+        },
+      ]}
+    >
+      {children}
+    </Animated.View>
+  );
+};
+
+// A money amount that counts up from zero when it appears.
+const CountUp = ({ value, format, style, animate = true }) => {
+  const [shown, setShown] = useState(animate ? 0 : value);
+  useEffect(() => {
+    if (!animate) {
+      setShown(value);
+      return;
+    }
+    const progress = new Animated.Value(0);
+    const id = progress.addListener(({ value: current }) =>
+      setShown(Math.round(current * 100) / 100)
+    );
+    Animated.timing(progress, {
+      toValue: value,
+      duration: 700,
+      delay: 150,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: false,
+    }).start(() => setShown(value));
+    return () => {
+      progress.stopAnimation();
+      progress.removeListener(id);
+    };
+  }, [value, animate]);
+  return <AppText style={style}>{format(shown)}</AppText>;
+};
+
+// Springs its content in from a smaller size.
+const PopIn = ({ animate = true, children }) => {
+  const scale = useRef(new Animated.Value(animate ? 0.5 : 1)).current;
+  useEffect(() => {
+    if (!animate) return;
+    Animated.spring(scale, {
+      toValue: 1,
+      friction: 5,
+      tension: 90,
+      useNativeDriver: true,
+    }).start();
+  }, []);
+  return (
+    <Animated.View style={{ transform: [{ scale }] }}>{children}</Animated.View>
+  );
+};
+
 const GradientButton = ({ title, icon, onPress, style, small }) => (
-  <TouchableOpacity onPress={onPress} activeOpacity={0.8} style={style}>
+  <PressScale onPress={onPress} style={style}>
     <LinearGradient
       colors={GRADIENT}
       start={{ x: 0, y: 0 }}
@@ -345,37 +471,46 @@ const GradientButton = ({ title, icon, onPress, style, small }) => (
         </AppText>
       ) : null}
     </LinearGradient>
-  </TouchableOpacity>
+  </PressScale>
 );
 
-const OutlineButton = ({ title, icon, onPress, style, small }) => (
-  <TouchableOpacity
-    onPress={onPress}
-    activeOpacity={0.7}
-    style={[styles.button, styles.outlineButton, small && styles.buttonSmall, style]}
-  >
-    {icon ? (
-      <Feather
-        name={icon}
-        size={small ? 16 : 18}
-        color={PURPLE}
-        style={title ? styles.buttonIcon : null}
-      />
-    ) : null}
-    {title ? (
-      <AppText
-        style={[
-          styles.buttonText,
-          styles.outlineButtonText,
-          small && styles.buttonTextSmall,
-        ]}
-        numberOfLines={1}
-      >
-        {title}
-      </AppText>
-    ) : null}
-  </TouchableOpacity>
-);
+const OutlineButton = ({ title, icon, onPress, style, small, danger }) => {
+  const color = danger ? DANGER : PURPLE;
+  return (
+    <PressScale
+      onPress={onPress}
+      style={style}
+      innerStyle={[
+        styles.button,
+        styles.outlineButton,
+        small && styles.buttonSmall,
+        danger && styles.dangerButton,
+      ]}
+    >
+      {icon ? (
+        <Feather
+          name={icon}
+          size={small ? 16 : 18}
+          color={color}
+          style={title ? styles.buttonIcon : null}
+        />
+      ) : null}
+      {title ? (
+        <AppText
+          style={[
+            styles.buttonText,
+            styles.outlineButtonText,
+            { color },
+            small && styles.buttonTextSmall,
+          ]}
+          numberOfLines={1}
+        >
+          {title}
+        </AppText>
+      ) : null}
+    </PressScale>
+  );
+};
 
 const ToolbarButton = ({ icon, label, onPress }) => (
   <TouchableOpacity onPress={onPress} style={styles.toolbarButton}>
@@ -386,15 +521,52 @@ const ToolbarButton = ({ icon, label, onPress }) => (
   </TouchableOpacity>
 );
 
-const Avatar = ({ size = 32 }) => (
+// Each friend gets their own color (picked from their name, so it is the same
+// on every screen) and their initials.
+const AVATAR_GRADIENTS = [
+  ["#BD1865", "#88209B"],
+  ["#FF7043", "#E64A19"],
+  ["#26A69A", "#00796B"],
+  ["#42A5F5", "#3949AB"],
+  ["#AB47BC", "#6A1B9A"],
+  ["#66BB6A", "#2E7D32"],
+  ["#FFA726", "#EF6C00"],
+  ["#EC407A", "#AD1457"],
+  ["#5C6BC0", "#283593"],
+  ["#8D6E63", "#5D4037"],
+];
+const avatarGradient = (name = "") => {
+  let hash = 0;
+  for (const char of name.toLocaleLowerCase()) {
+    hash = (hash * 31 + char.codePointAt(0)) | 0;
+  }
+  return AVATAR_GRADIENTS[Math.abs(hash) % AVATAR_GRADIENTS.length];
+};
+const initials = (name = "") => {
+  const words = name.trim().split(/\s+/).filter(Boolean);
+  const first = (word) => Array.from(word)[0] ?? "";
+  if (words.length === 0) return "?";
+  const letters =
+    words.length > 1 ? first(words[0]) + first(words[words.length - 1]) : first(words[0]);
+  return letters.toLocaleUpperCase();
+};
+
+const Avatar = ({ name, size = 32 }) => (
   <LinearGradient
-    colors={GRADIENT}
+    colors={avatarGradient(name)}
+    start={{ x: 0, y: 0 }}
+    end={{ x: 1, y: 1 }}
     style={[
       styles.avatar,
       { width: size, height: size, borderRadius: size / 2 },
     ]}
   >
-    <MaterialIcons name="emoji-people" size={size * 0.6} color="white" />
+    <Text
+      allowFontScaling={false}
+      style={[styles.avatarText, { fontSize: size * (initials(name).length > 1 ? 0.36 : 0.44) }]}
+    >
+      {initials(name)}
+    </Text>
   </LinearGradient>
 );
 
@@ -482,6 +654,99 @@ const ToastView = ({ toast, bottom }) =>
     </Animated.View>
   ) : null;
 
+// The line between two steps fills with color when the step is reached.
+const StepLine = ({ filled }) => {
+  const progress = useRef(new Animated.Value(filled ? 1 : 0)).current;
+  useEffect(() => {
+    Animated.timing(progress, {
+      toValue: filled ? 1 : 0,
+      duration: 350,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: false,
+    }).start();
+  }, [filled]);
+  return (
+    <View style={styles.stepLine}>
+      <Animated.View
+        style={[
+          styles.stepLineFill,
+          {
+            width: progress.interpolate({
+              inputRange: [0, 1],
+              outputRange: ["0%", "100%"],
+            }),
+          },
+        ]}
+      />
+    </View>
+  );
+};
+
+// The active step's circle pops in when it becomes active.
+const StepCircle = ({ active, done, number }) => {
+  const scale = useRef(new Animated.Value(1)).current;
+  useEffect(() => {
+    if (!active) return;
+    scale.setValue(0.6);
+    Animated.spring(scale, {
+      toValue: 1,
+      friction: 4,
+      tension: 120,
+      useNativeDriver: true,
+    }).start();
+  }, [active]);
+  if (!active && !done) {
+    return (
+      <View style={[styles.stepCircle, styles.stepCircleInactive]}>
+        <AppText style={styles.stepNumber}>{number}</AppText>
+      </View>
+    );
+  }
+  return (
+    <Animated.View style={{ transform: [{ scale }] }}>
+      <LinearGradient colors={GRADIENT} style={styles.stepCircle}>
+        {done ? (
+          <Feather name="check" size={16} color="white" />
+        ) : (
+          <AppText style={styles.stepNumberActive}>{number}</AppText>
+        )}
+      </LinearGradient>
+    </Animated.View>
+  );
+};
+
+// Slides a wizard step in from the side it comes from.
+const StepTransition = ({ direction, children }) => {
+  const progress = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    Animated.timing(progress, {
+      toValue: 1,
+      duration: 280,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start();
+  }, []);
+  // Forward comes from the end side: the right in LTR, the left in RTL.
+  const offset = direction * (isRTL ? -40 : 40);
+  return (
+    <Animated.View
+      style={{
+        opacity: progress,
+        transform: [
+          {
+            translateX: progress.interpolate({
+              inputRange: [0, 1],
+              outputRange: [offset, 0],
+            }),
+          },
+        ],
+      }}
+    >
+      {children}
+    </Animated.View>
+  );
+};
+
 const StepIndicator = ({ currentStep, onStepPress }) => {
   const steps = [
     { number: 1, label: i18n.t("stepFriends") },
@@ -495,34 +760,13 @@ const StepIndicator = ({ currentStep, onStepPress }) => {
         const done = step.number < currentStep;
         return (
           <React.Fragment key={step.number}>
-            {index > 0 ? (
-              <View
-                style={[
-                  styles.stepLine,
-                  (active || done) && styles.stepLineActive,
-                ]}
-              />
-            ) : null}
+            {index > 0 ? <StepLine filled={active || done} /> : null}
             <TouchableOpacity
               disabled={!done}
               onPress={() => onStepPress(step.number)}
               style={styles.stepItem}
             >
-              {active || done ? (
-                <LinearGradient colors={GRADIENT} style={styles.stepCircle}>
-                  {done ? (
-                    <Feather name="check" size={16} color="white" />
-                  ) : (
-                    <AppText style={styles.stepNumberActive}>
-                      {step.number}
-                    </AppText>
-                  )}
-                </LinearGradient>
-              ) : (
-                <View style={[styles.stepCircle, styles.stepCircleInactive]}>
-                  <AppText style={styles.stepNumber}>{step.number}</AppText>
-                </View>
-              )}
+              <StepCircle active={active} done={done} number={step.number} />
               <AppText
                 style={[styles.stepLabel, active && styles.stepLabelActive]}
                 numberOfLines={1}
@@ -708,7 +952,8 @@ const ExpenseEditorModal = ({
                 icon="trash-2"
                 title={i18n.t("deleteButton")}
                 onPress={onDelete}
-                style={[styles.flexButton, styles.dangerButton]}
+                danger
+                style={styles.flexButton}
               />
             </View>
             <ErrorText message={error} />
@@ -735,7 +980,14 @@ const ExpenseEditorModal = ({
 // The results body. Rendered in the scrollable results window and again in an
 // off-screen full-height copy that is captured for sharing, because content
 // scrolled out of view is not drawn and would come out blank in the image.
-const ResultsContent = ({ friends, selectedIds, results, formatMoney }) => {
+const ResultsContent = ({
+  friends,
+  selectedIds,
+  results,
+  formatMoney,
+  listName,
+  animate = false,
+}) => {
   // With uneven shares, show the amount per share and each person's part.
   const weighted = friends.some(
     (friend) => selectedIds.includes(friend.id) && getShares(friend) !== 1
@@ -745,31 +997,42 @@ const ResultsContent = ({ friends, selectedIds, results, formatMoney }) => {
   const showParts = weighted || results.customSplits;
   return (
     <>
-      <Image
-        source={require("./assets/juba-spend.png")}
-        style={styles.resultsImage}
-        resizeMode="contain"
-      />
+      <PopIn animate={animate}>
+        <Image
+          source={require("./assets/juba-spend.png")}
+          style={styles.resultsImage}
+          resizeMode="contain"
+        />
+      </PopIn>
       <AppText style={styles.resultsTitle}>
         {i18n.t("resultsTitle")}
+      </AppText>
+      <AppText style={styles.resultsSubtitle} numberOfLines={1}>
+        {[listName, new Date().toLocaleDateString()].filter(Boolean).join(" · ")}
       </AppText>
       <View style={styles.statsRow}>
         <View style={[styles.statBox, styles.statBoxTotal]}>
           <AppText style={styles.statLabel}>
             {i18n.t("totalExpenses")}
           </AppText>
-          <AppText style={styles.statValue}>
-            {formatMoney(results.total)}
-          </AppText>
+          <CountUp
+            value={results.total}
+            format={formatMoney}
+            animate={animate}
+            style={styles.statValue}
+          />
         </View>
         {results.customSplits ? null : (
           <View style={[styles.statBox, styles.statBoxPerFriend]}>
             <AppText style={styles.statLabel}>
               {i18n.t(weighted ? "perShare" : "perFriend")}
             </AppText>
-            <AppText style={styles.statValue}>
-              {formatMoney(results.perShare)}
-            </AppText>
+            <CountUp
+              value={results.perShare}
+              format={formatMoney}
+              animate={animate}
+              style={styles.statValue}
+            />
           </View>
         )}
       </View>
@@ -787,11 +1050,9 @@ const ResultsContent = ({ friends, selectedIds, results, formatMoney }) => {
               !selected && styles.breakdownRowMuted,
             ]}
           >
-            <FontAwesome
-              name="user-circle"
-              size={18}
-              color={selected ? PURPLE : "#9E9E9E"}
-            />
+            <View style={!selected && styles.mutedAvatar}>
+              <Avatar name={friend.name} size={24} />
+            </View>
             <View style={styles.breakdownName}>
               <AppText
                 style={!selected ? styles.mutedText : null}
@@ -829,9 +1090,15 @@ const ResultsContent = ({ friends, selectedIds, results, formatMoney }) => {
         </AppText>
       ) : (
         results.transfers.map((transfer, index) => (
-          <View key={index} style={styles.transferRow}>
+          <FadeIn
+            key={index}
+            animate={animate}
+            delay={350 + index * 90}
+            from={16}
+            style={styles.transferRow}
+          >
             <View style={styles.transferPerson}>
-              <FontAwesome name="user-circle" size={20} color={PURPLE} />
+              <Avatar name={transfer.from} size={30} />
               <AppText style={styles.transferName} numberOfLines={2}>
                 {transfer.from}
               </AppText>
@@ -847,7 +1114,7 @@ const ResultsContent = ({ friends, selectedIds, results, formatMoney }) => {
               />
             </View>
             <View style={styles.transferPerson}>
-              <FontAwesome name="user-circle" size={20} color={PURPLE} />
+              <Avatar name={transfer.to} size={30} />
               <AppText style={styles.transferName} numberOfLines={2}>
                 {transfer.to}
               </AppText>
@@ -855,7 +1122,7 @@ const ResultsContent = ({ friends, selectedIds, results, formatMoney }) => {
             <AppText style={styles.transferAmount} numberOfLines={1}>
               {formatMoney(transfer.amount)}
             </AppText>
-          </View>
+          </FadeIn>
         ))
       )}
     </>
@@ -902,6 +1169,8 @@ function Main() {
   const [currencyCode, setCurrencyCode] = useState(defaultCurrencyCode);
   const [currentListName, setCurrentListName] = useState("");
   const [currentStep, setCurrentStep] = useState(1);
+  // 1 when moving forward through the wizard, -1 when going back.
+  const stepDirectionRef = useRef(1);
 
   // Wizard inputs.
   const [friendName, setFriendName] = useState("");
@@ -1097,7 +1366,7 @@ function Main() {
 
   // Hebrew needs an RTL layout, which only applies after a reload.
   useEffect(() => {
-    if (I18nManager.isRTL === isRTL) return;
+    if (Platform.OS === "web" || I18nManager.isRTL === isRTL) return;
     I18nManager.allowRTL(isRTL);
     I18nManager.forceRTL(isRTL);
     if (__DEV__) {
@@ -1193,6 +1462,13 @@ function Main() {
     };
   }, [isTrackingPermission, trackingPermissionProcessEnd, adsDisabled]);
 
+  useEffect(() => {
+    if (!resultsVisible) return;
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(
+      () => {}
+    );
+  }, [resultsVisible]);
+
   // Keep a valid payer selected in the expenses step.
   useEffect(() => {
     if (!friends.some((friend) => friend.id === payerId)) {
@@ -1209,6 +1485,7 @@ function Main() {
   const goToStep = (step) => {
     Keyboard.dismiss();
     clearErrors();
+    stepDirectionRef.current = step >= currentStep ? 1 : -1;
     setCurrentStep(step);
   };
 
@@ -1248,6 +1525,7 @@ function Main() {
       return;
     }
     const friend = { id: newId(), name, expenses: [] };
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     setFriends((prev) => [...prev, friend]);
     setSelectedIds((prev) => [...prev, friend.id]);
     setFriendName("");
@@ -1264,6 +1542,7 @@ function Main() {
         const remaining = splitWith.filter((id) => id !== friend.id);
         return remaining.length > 0 ? { ...rest, splitWith: remaining } : rest;
       };
+      animateNextLayout();
       setFriends((prev) =>
         prev
           .filter((item) => item.id !== friend.id)
@@ -1306,6 +1585,7 @@ function Main() {
       }
       if (splitWith.length < friends.length) expense.splitWith = splitWith;
     }
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     setFriends((prev) =>
       prev.map((friend) =>
         friend.id === payerId
@@ -1325,6 +1605,7 @@ function Main() {
     if (index < 0) return;
     const expense = friend.expenses[index];
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    animateNextLayout();
     setFriends((prev) =>
       prev.map((item) =>
         item.id === friendId
@@ -1354,6 +1635,7 @@ function Main() {
     setExpenseError("");
     // Opening starts from everyone; closing goes back to everyone.
     setSplitIds(friends.map((friend) => friend.id));
+    animateNextLayout();
     setSplitOpen((open) => !open);
   };
 
@@ -1738,11 +2020,16 @@ function Main() {
       </Animated.View>
       <ErrorText message={friendError} />
       {friends.length === 0 ? (
-        <AppText style={styles.emptyText}>{i18n.t("noFriendsYet")}</AppText>
+        <FadeIn style={styles.emptyState}>
+          <View style={styles.emptyStateIcon}>
+            <Feather name="users" size={30} color={PURPLE} />
+          </View>
+          <AppText style={styles.emptyText}>{i18n.t("noFriendsYet")}</AppText>
+        </FadeIn>
       ) : (
         friends.map((friend) => (
-          <View key={friend.id} style={styles.listRow}>
-            <Avatar />
+          <FadeIn key={friend.id} style={styles.listRow}>
+            <Avatar name={friend.name} />
             <AppText style={styles.listRowTitle} numberOfLines={1}>
               {friend.name}
             </AppText>
@@ -1752,7 +2039,7 @@ function Main() {
             >
               <Feather name="x-circle" size={24} color="#BDBDBD" />
             </TouchableOpacity>
-          </View>
+          </FadeIn>
         ))
       )}
     </>
@@ -1862,7 +2149,7 @@ function Main() {
       {friends.map((friend) => (
         <View key={friend.id} style={styles.expenseGroup}>
           <View style={styles.expenseGroupHeader}>
-            <Avatar size={26} />
+            <Avatar name={friend.name} size={26} />
             <AppText style={styles.expenseGroupName} numberOfLines={1}>
               {friend.name}
             </AppText>
@@ -1882,8 +2169,8 @@ function Main() {
             friend.expenses.map((expense) => {
               const splitWith = getSplitWith(expense);
               return (
+                <FadeIn key={expense.id}>
                 <TouchableOpacity
-                  key={expense.id}
                   onPress={() => openExpenseEdit(friend, expense)}
                   activeOpacity={0.7}
                   style={styles.expenseRow}
@@ -1915,9 +2202,10 @@ function Main() {
                     onPress={() => removeExpense(friend.id, expense.id)}
                     hitSlop={8}
                   >
-                    <Feather name="trash-2" size={18} color="#E53935" />
+                    <Feather name="trash-2" size={18} color={DANGER} />
                   </TouchableOpacity>
                 </TouchableOpacity>
+                </FadeIn>
               );
             })
           )}
@@ -1968,6 +2256,9 @@ function Main() {
               size={24}
               color={selected ? PURPLE : "#9E9E9E"}
             />
+            <View style={[styles.participantAvatar, !selected && styles.mutedAvatar]}>
+              <Avatar name={friend.name} size={30} />
+            </View>
             <View style={styles.participantName}>
               <AppText style={styles.participantNameText} numberOfLines={1}>
                 {friend.name}
@@ -2058,6 +2349,8 @@ function Main() {
               selectedIds={selectedIds}
               results={results}
               formatMoney={formatMoney}
+              listName={currentListName}
+              animate
             />
             <TipJarCard tips={tips} onBuy={buyTip} buying={buying} />
           </ScrollView>
@@ -2096,6 +2389,7 @@ function Main() {
             selectedIds={selectedIds}
             results={results}
             formatMoney={formatMoney}
+            listName={currentListName}
           />
           <ShareFooter />
         </View>
@@ -2387,9 +2681,14 @@ function Main() {
         >
           <StepIndicator currentStep={currentStep} onStepPress={goToStep} />
           <View style={styles.card}>
-            {currentStep === 1 ? renderFriendsStep() : null}
-            {currentStep === 2 ? renderExpensesStep() : null}
-            {currentStep === 3 ? renderParticipantsStep() : null}
+            <StepTransition
+              key={currentStep}
+              direction={stepDirectionRef.current}
+            >
+              {currentStep === 1 ? renderFriendsStep() : null}
+              {currentStep === 2 ? renderExpensesStep() : null}
+              {currentStep === 3 ? renderParticipantsStep() : null}
+            </StepTransition>
           </View>
           <ErrorText message={stepError} style={stepShakeStyle} />
           <View style={styles.navRow}>
@@ -2617,8 +2916,10 @@ const styles = StyleSheet.create({
     height: 2,
     marginTop: 15,
     backgroundColor: "#BDBDBD",
+    overflow: "hidden",
   },
-  stepLineActive: {
+  stepLineFill: {
+    height: "100%",
     backgroundColor: PURPLE,
   },
   card: {
@@ -2648,6 +2949,7 @@ const styles = StyleSheet.create({
   },
   input: {
     flex: 1,
+    minWidth: 0,
     height: 48,
     borderWidth: 1,
     borderColor: "#CECECE",
@@ -2687,6 +2989,24 @@ const styles = StyleSheet.create({
     textAlign: "center",
     paddingVertical: 16,
   },
+  emptyState: {
+    alignItems: "center",
+    paddingTop: 16,
+  },
+  emptyStateIcon: {
+    width: 64,
+    height: 64,
+    borderRadius: 32,
+    backgroundColor: "#F3E6F8",
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  participantAvatar: {
+    marginStart: 10,
+  },
+  mutedAvatar: {
+    opacity: 0.35,
+  },
   emptyTextSmall: {
     color: "#9E9E9E",
     fontSize: 13,
@@ -2712,6 +3032,11 @@ const styles = StyleSheet.create({
   avatar: {
     justifyContent: "center",
     alignItems: "center",
+  },
+  avatarText: {
+    color: "white",
+    fontFamily: "Varela",
+    fontWeight: "bold",
   },
   fieldLabel: {
     color: "#474747",
@@ -2833,7 +3158,7 @@ const styles = StyleSheet.create({
     marginTop: 14,
   },
   dangerButton: {
-    borderColor: "#E57373",
+    borderColor: DANGER,
   },
   selectionButtonsRow: {
     flexDirection: "row",
@@ -3015,6 +3340,12 @@ const styles = StyleSheet.create({
   resultsTitle: {
     fontSize: moderateScale(22),
     textAlign: "center",
+  },
+  resultsSubtitle: {
+    color: "#9E9E9E",
+    fontSize: 13,
+    textAlign: "center",
+    marginTop: 2,
     marginBottom: 12,
   },
   statsRow: {
