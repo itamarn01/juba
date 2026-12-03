@@ -63,7 +63,6 @@ import {
   useSafeAreaInsets,
 } from "react-native-safe-area-context";
 import axios from "axios";
-import DropDownPicker from "react-native-dropdown-picker";
 import { requestTrackingPermission } from "react-native-tracking-transparency";
 import Translations from "./components/languages";
 import Currencies from "./components/currencies";
@@ -87,7 +86,7 @@ import {
 import { usePro } from "./components/pro";
 import { getRate } from "./components/exchangeRates";
 import { createReportPdf } from "./components/pdfReport";
-import { startAnalytics, track } from "./components/analytics";
+import { flushEvents, startAnalytics, track } from "./components/analytics";
 
 SplashScreen.preventAutoHideAsync();
 const windowWidth = Dimensions.get("window").width;
@@ -111,11 +110,43 @@ if (languageCode === "iw") {
 const i18n = new I18n(Translations);
 i18n.enableFallback = true;
 i18n.defaultLocale = "en";
-i18n.locale = Object.prototype.hasOwnProperty.call(Translations, languageCode)
-  ? languageCode
-  : "en";
 i18n.missingBehavior = "guess";
-const isRTL = i18n.locale === "he";
+
+// The app's language: the device's, unless one was picked in the app (saved
+// under LANGUAGE_KEY and applied before the first screen). Hebrew and Arabic
+// are laid out right to left, which only takes effect after a reload.
+const LANGUAGE_KEY = "appLanguage";
+const RTL_LANGUAGES = ["he", "ar"];
+const LANGUAGES = [
+  { code: "en", name: "English" },
+  { code: "ar", name: "العربية" },
+  { code: "he", name: "עברית" },
+  { code: "es", name: "Español" },
+  { code: "fr", name: "Français" },
+  { code: "pt", name: "Português" },
+  { code: "de", name: "Deutsch" },
+  { code: "it", name: "Italiano" },
+  { code: "ru", name: "Русский" },
+  { code: "tr", name: "Türkçe" },
+  { code: "hi", name: "हिन्दी" },
+  { code: "zh", name: "中文" },
+  { code: "ja", name: "日本語" },
+  { code: "ko", name: "한국어" },
+].filter((language) => Translations[language.code]);
+const supportsLanguage = (code) =>
+  Object.prototype.hasOwnProperty.call(Translations, code);
+const deviceLanguage = supportsLanguage(languageCode) ? languageCode : "en";
+let isRTL = false;
+// Android picks a paragraph's direction from its first letter, so a Hebrew
+// or Arabic line that starts with "JUBA" would be laid out left to right. A
+// leading right-to-left mark keeps it RTL.
+let RTL_MARK = "";
+const applyLanguage = (code) => {
+  i18n.locale = supportsLanguage(code) ? code : deviceLanguage;
+  isRTL = RTL_LANGUAGES.includes(i18n.locale);
+  RTL_MARK = isRTL ? "\u200f" : "";
+};
+applyLanguage(deviceLanguage);
 
 const isAndroid = Platform.OS === "android";
 const adUnitId = __DEV__
@@ -231,6 +262,16 @@ function getUpdateStatus(currentVersion, latestVersion) {
   }
   return (current[2] || 0) < (latest[2] || 0) ? "recommendToUpdate" : "noUpdate";
 }
+
+const reloadApp = () => {
+  if (__DEV__) {
+    DevSettings.reload();
+  } else {
+    Updates.reloadAsync().catch((error) =>
+      console.log("Error reloading the app:", error)
+    );
+  }
+};
 
 const showUpdateAlert = (title, message, mandatory) => {
   const openStore = () => {
@@ -523,8 +564,8 @@ const OutlineButton = ({ title, icon, onPress, style, small, danger }) => {
 
 const ToolbarButton = ({ icon, label, onPress }) => (
   <TouchableOpacity onPress={onPress} style={styles.toolbarButton}>
-    <Feather name={icon} size={20} color={PURPLE} />
-    <AppText style={styles.toolbarButtonText} numberOfLines={1}>
+    <Feather name={icon} size={22} color={PURPLE} />
+    <AppText style={styles.toolbarButtonText} numberOfLines={2}>
       {label}
     </AppText>
   </TouchableOpacity>
@@ -593,17 +634,91 @@ const ErrorText = ({ message, style }) =>
     </Animated.View>
   ) : null;
 
-// Android picks a paragraph's direction from its first letter, so a Hebrew
-// line that starts with "JUBA" would be laid out left to right. A leading
-// right-to-left mark keeps it RTL.
-const RTL_MARK = isRTL ? "\u200f" : "";
 
 const PRO_FEATURES = [
   { icon: "slash", title: "proNoAdsTitle", desc: "proNoAdsDesc" },
   { icon: "globe", title: "proCurrencyTitle", desc: "proCurrencyDesc" },
   { icon: "file-text", title: "proPdfTitle", desc: "proPdfDesc" },
+  { icon: "users", title: "proSplitTitle", desc: "proSplitDesc" },
   { icon: "heart", title: "proSupportTitle", desc: "proSupportDesc" },
 ];
+
+// Picks the app's language. "system" follows the device's language.
+const LanguagePickerModal = ({ visible, selected, onSelect, onClose }) => {
+  const insets = useSafeAreaInsets();
+  const options = [
+    {
+      code: "system",
+      name: i18n.t("systemLanguage"),
+      detail: LANGUAGES.find((language) => language.code === deviceLanguage)?.name,
+    },
+    ...LANGUAGES,
+  ];
+  return (
+    <Modal
+      visible={visible}
+      transparent
+      animationType="slide"
+      statusBarTranslucent
+      navigationBarTranslucent
+      onRequestClose={onClose}
+    >
+      <View style={styles.sheetOverlay}>
+        <Pressable style={styles.flex} onPress={onClose} />
+        <View style={[styles.sheet, { paddingBottom: insets.bottom + 8 }]}>
+          <View style={styles.sheetHandle} />
+          <View style={styles.sheetHeader}>
+            <AppText style={styles.sheetTitle}>{i18n.t("languageTitle")}</AppText>
+            <TouchableOpacity onPress={onClose} hitSlop={10}>
+              <Feather name="x" size={24} color="#616161" />
+            </TouchableOpacity>
+          </View>
+          <ScrollView style={styles.currencyList}>
+            {options.map((option) => {
+              const active = option.code === selected;
+              return (
+                <TouchableOpacity
+                  key={option.code}
+                  onPress={() => onSelect(option.code)}
+                  activeOpacity={0.6}
+                  style={[styles.currencyRow, active && styles.currencyRowActive]}
+                >
+                  <Feather
+                    name={option.code === "system" ? "smartphone" : "globe"}
+                    size={20}
+                    color={active ? PURPLE : "#9E9E9E"}
+                    style={styles.languageIcon}
+                  />
+                  <View style={styles.flex}>
+                    <Text allowFontScaling={false} style={styles.languageName}>
+                      {option.name}
+                    </Text>
+                    {option.detail ? (
+                      <Text allowFontScaling={false} style={styles.currencyCode}>
+                        {option.detail}
+                      </Text>
+                    ) : null}
+                  </View>
+                  {active ? (
+                    <Feather name="check-circle" size={20} color={PURPLE} />
+                  ) : null}
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
+        </View>
+      </View>
+    </Modal>
+  );
+};
+
+// A small "PRO" tag next to features that need Pro.
+const ProBadge = () => (
+  <View style={styles.proBadge}>
+    <Feather name="lock" size={10} color="white" />
+    <AppText style={styles.proBadgeText}>PRO</AppText>
+  </View>
+);
 
 // Invites free users to Pro under the results. Hidden until the store returns
 // the product, so it never offers something that can't be bought.
@@ -743,19 +858,69 @@ const ProModal = ({
   </Modal>
 );
 
-// Picks the currency of a single expense (a Pro feature). The amount is
-// converted to the list's currency when the expense is added.
-const CurrencyPickerModal = ({ visible, selected, listCurrency, onSelect, onClose }) => {
+// Currency names come from components/currencies.js labels like
+// "🇮🇱 Israeli New Shekel (ILS)".
+const CURRENCY_ITEMS = Currencies.map((item) => {
+  const [flag, ...words] = item.label.split(" ");
+  return {
+    code: item.value,
+    symbol: item.symbol,
+    flag,
+    name: words.join(" ").replace(/\s*\([A-Z]{3}\)$/, ""),
+  };
+});
+const currencyItem = (code) => CURRENCY_ITEMS.find((item) => item.code === code);
+// Local names for common currencies, so searching "שקל" or "dólar" works.
+const CURRENCY_ALIASES = {
+  ILS: "שקל ש\"ח shekel",
+  USD: "דולר dollar dólar dollaro доллар",
+  EUR: "אירו יורו euro евро",
+  GBP: "פאונד לירה שטרלינג pound sterling livre",
+  JPY: "ין yen 円",
+  CHF: "פרנק franc franken",
+  CAD: "דולר קנדי",
+  AUD: "דולר אוסטרלי",
+  THB: "בהט baht",
+  TRY: "לירה טורקית lira",
+  INR: "רופי rupee रुपया",
+  RUB: "רובל рубль ruble",
+};
+const POPULAR_CURRENCIES = [
+  ...new Set([defaultCurrencyCode, "USD", "EUR", "GBP", "ILS", "JPY"]),
+].filter((code) => currencyItem(code));
+
+// A bottom sheet for picking a currency: quick picks for common currencies,
+// then a searchable list of all of them. Used for the list's currency and,
+// in Pro, for a single expense's currency.
+const CurrencyPickerModal = ({
+  visible,
+  title,
+  hint,
+  selected,
+  showAttribution,
+  onSelect,
+  onClose,
+}) => {
+  const insets = useSafeAreaInsets();
   const [query, setQuery] = useState("");
   const items = useMemo(() => {
     const search = query.trim().toLocaleLowerCase();
-    if (!search) return Currencies;
-    return Currencies.filter(
-      (item) =>
-        item.label.toLocaleLowerCase().includes(search) ||
-        item.value.toLocaleLowerCase().includes(search)
+    if (!search) return CURRENCY_ITEMS;
+    return CURRENCY_ITEMS.filter((item) =>
+      `${item.code} ${item.name} ${item.symbol} ${CURRENCY_ALIASES[item.code] ?? ""}`
+        .toLocaleLowerCase()
+        .includes(search)
     );
   }, [query]);
+  const close = () => {
+    setQuery("");
+    onClose();
+  };
+  const pick = (code) => {
+    Haptics.selectionAsync().catch(() => {});
+    setQuery("");
+    onSelect(code);
+  };
   return (
     <Modal
       visible={visible}
@@ -763,64 +928,125 @@ const CurrencyPickerModal = ({ visible, selected, listCurrency, onSelect, onClos
       animationType="slide"
       statusBarTranslucent
       navigationBarTranslucent
-      onRequestClose={onClose}
+      onRequestClose={close}
     >
-      <KeyboardAvoidingView behavior="padding" style={styles.modalOverlay}>
-        <View style={[styles.dialogCard, styles.currencySheet]}>
-          <AppText style={styles.dialogTitle}>
-            {i18n.t("expenseCurrencyTitle")}
-          </AppText>
-          <AppText style={styles.cardDescription}>
-            {i18n.t("expenseCurrencyHint", { currency: listCurrency })}
-          </AppText>
-          <View style={styles.inputRow}>
-            <AppInput
+      <KeyboardAvoidingView behavior="padding" style={styles.sheetOverlay}>
+        <Pressable style={styles.flex} onPress={close} />
+        <View style={[styles.sheet, { paddingBottom: insets.bottom + 8 }]}>
+          <View style={styles.sheetHandle} />
+          <View style={styles.sheetHeader}>
+            <AppText style={styles.sheetTitle}>{title}</AppText>
+            <TouchableOpacity onPress={close} hitSlop={10}>
+              <Feather name="x" size={24} color="#616161" />
+            </TouchableOpacity>
+          </View>
+          {hint ? <AppText style={styles.sheetHint}>{hint}</AppText> : null}
+          <View style={styles.searchBox}>
+            <Feather name="search" size={18} color="#9E9E9E" />
+            <TextInput
               value={query}
               onChangeText={setQuery}
               placeholder={i18n.t("searchCurrency")}
+              placeholderTextColor="#9E9E9E"
+              allowFontScaling={false}
               maxLength={25}
-              style={isRTL ? styles.inputRTL : null}
+              autoCorrect={false}
+              style={[styles.searchInput, isRTL ? styles.inputRTL : null]}
             />
+            {query ? (
+              <TouchableOpacity onPress={() => setQuery("")} hitSlop={10}>
+                <Feather name="x-circle" size={18} color="#9E9E9E" />
+              </TouchableOpacity>
+            ) : null}
           </View>
           <FlatList
             data={items}
-            keyExtractor={(item) => item.value}
+            keyExtractor={(item) => item.code}
             keyboardShouldPersistTaps="handled"
             style={styles.currencyList}
+            ListHeaderComponent={
+              query ? null : (
+                <>
+                  <AppText style={styles.sheetSection}>
+                    {i18n.t("popularCurrencies")}
+                  </AppText>
+                  <View style={styles.popularGrid}>
+                    {POPULAR_CURRENCIES.map((code) => {
+                      const item = currencyItem(code);
+                      const active = code === selected;
+                      return (
+                        <PressScale
+                          key={code}
+                          onPress={() => pick(code)}
+                          style={styles.popularCell}
+                          innerStyle={[
+                            styles.popularChip,
+                            active && styles.popularChipActive,
+                          ]}
+                        >
+                          <Text allowFontScaling={false} style={styles.popularFlag}>
+                            {item.flag}
+                          </Text>
+                          <AppText
+                            style={[styles.popularCode, active && styles.popularCodeActive]}
+                          >
+                            {code}
+                          </AppText>
+                          <AppText style={styles.popularSymbol}>{item.symbol}</AppText>
+                        </PressScale>
+                      );
+                    })}
+                  </View>
+                  <AppText style={styles.sheetSection}>
+                    {i18n.t("allCurrencies")}
+                  </AppText>
+                </>
+              )
+            }
+            ListEmptyComponent={
+              <AppText style={styles.emptyText}>{i18n.t("noCurrencyFound")}</AppText>
+            }
             renderItem={({ item }) => {
-              const active = item.value === selected;
+              const active = item.code === selected;
               return (
                 <TouchableOpacity
-                  onPress={() => {
-                    setQuery("");
-                    onSelect(item.value);
-                  }}
+                  onPress={() => pick(item.code)}
+                  activeOpacity={0.6}
                   style={[styles.currencyRow, active && styles.currencyRowActive]}
                 >
-                  <AppText style={styles.flex} numberOfLines={1}>
-                    {item.label}
-                  </AppText>
+                  <Text allowFontScaling={false} style={styles.currencyFlag}>
+                    {item.flag}
+                  </Text>
+                  <View style={styles.flex}>
+                    <AppText style={styles.currencyName} numberOfLines={1}>
+                      {item.name}
+                    </AppText>
+                    <AppText style={styles.currencyCode}>{item.code}</AppText>
+                  </View>
+                  <AppText style={styles.currencySymbol}>{item.symbol}</AppText>
                   {active ? (
-                    <Feather name="check" size={18} color={PURPLE} />
+                    <Feather
+                      name="check-circle"
+                      size={20}
+                      color={PURPLE}
+                      style={styles.currencyCheck}
+                    />
                   ) : null}
                 </TouchableOpacity>
               );
             }}
           />
-          <TouchableOpacity
-            onPress={() =>
-              Linking.openURL("https://www.exchangerate-api.com").catch(() => {})
-            }
-          >
-            <AppText style={styles.ratesAttribution}>
-              {i18n.t("ratesAttribution")}
-            </AppText>
-          </TouchableOpacity>
-          <OutlineButton
-            title={i18n.t("close")}
-            onPress={onClose}
-            style={styles.fullWidthButton}
-          />
+          {showAttribution ? (
+            <TouchableOpacity
+              onPress={() =>
+                Linking.openURL("https://www.exchangerate-api.com").catch(() => {})
+              }
+            >
+              <AppText style={styles.ratesAttribution}>
+                {i18n.t("ratesAttribution")}
+              </AppText>
+            </TouchableOpacity>
+          ) : null}
         </View>
       </KeyboardAvoidingView>
     </Modal>
@@ -1070,6 +1296,8 @@ const SplitChips = ({ friends, selectedIds, onToggle }) => (
 // Edits an expense: its payer, amount, description and who shares it.
 const ExpenseEditorModal = ({
   edit,
+  isPro,
+  onLockedSplit,
   friends,
   currencySymbol,
   onChange,
@@ -1125,29 +1353,41 @@ const ExpenseEditorModal = ({
                 maxLength={12}
                 style={[styles.amountInput, isRTL ? styles.inputRTL : null]}
               />
+            </Animated.View>
+            <View style={styles.inputRow}>
               <AppInput
                 value={edit.description}
                 onChangeText={(description) => onChange({ description })}
                 placeholder={i18n.t("expenseDescriptionPlaceholder")}
                 maxLength={40}
                 returnKeyType="done"
-                style={[styles.inputRowSecond, isRTL ? styles.inputRTL : null]}
+                style={[styles.inputBelow, isRTL ? styles.inputRTL : null]}
               />
-            </Animated.View>
-            <AppText style={[styles.fieldLabel, styles.editorSectionLabel]}>
-              {i18n.t("editSplitTitle")}
-            </AppText>
-            <SplitChips
-              friends={friends}
-              selectedIds={edit.ids}
-              onToggle={onToggle}
-            />
+            </View>
+            <View style={[styles.editorSectionHeader, styles.editorSectionLabel]}>
+              <AppText style={[styles.fieldLabel, styles.flexShrink]}>
+                {i18n.t("editSplitTitle")}
+              </AppText>
+              {isPro ? null : (
+                <TouchableOpacity onPress={onLockedSplit} hitSlop={8}>
+                  <ProBadge />
+                </TouchableOpacity>
+              )}
+            </View>
+            {/* Free users see how an expense is shared but need Pro to change it. */}
+            <View pointerEvents={isPro ? "auto" : "none"} style={!isPro && styles.lockedChips}>
+              <SplitChips
+                friends={friends}
+                selectedIds={edit.ids}
+                onToggle={onToggle}
+              />
+            </View>
             <View style={styles.selectionButtonsRow}>
               <OutlineButton
                 small
-                icon="check-square"
+                icon={isPro ? "check-square" : "lock"}
                 title={i18n.t("selectAll")}
-                onPress={onSelectAll}
+                onPress={isPro ? onSelectAll : onLockedSplit}
                 style={styles.flexButton}
               />
               <OutlineButton
@@ -1364,6 +1604,11 @@ function Main() {
   const [trackingPermissionProcessEnd, setTrackingPermissionProcessEnd] =
     useState(false);
   const [showDescription, setShowDescription] = useState(false);
+  const [languageLoaded, setLanguageLoaded] = useState(false);
+  // "system" or the code of the language picked in the app.
+  const [appLanguage, setAppLanguage] = useState("system");
+  const [languageOpen, setLanguageOpen] = useState(false);
+  const descriptionScrollRef = useRef(null);
   const [, setTranslationsVersion] = useState(0);
 
   // The current expense list.
@@ -1470,7 +1715,8 @@ function Main() {
     (fontsLoaded || !!fontError) &&
     trackingPermissionProcessEnd &&
     draftLoaded &&
-    proReady;
+    proReady &&
+    languageLoaded;
 
   // Restores the list from the last session, so closing the app (or Android
   // killing it in the background) never loses the expenses entered so far.
@@ -1610,19 +1856,51 @@ function Main() {
     };
   }, []);
 
-  // Hebrew needs an RTL layout, which only applies after a reload.
+  // Applies the language picked in the app, if any, before the first screen.
   useEffect(() => {
+    AsyncStorage.getItem(LANGUAGE_KEY)
+      .then((code) => {
+        if (code && supportsLanguage(code)) {
+          applyLanguage(code);
+          setAppLanguage(code);
+        }
+      })
+      .catch(() => {})
+      .finally(() => setLanguageLoaded(true));
+  }, []);
+
+  // Hebrew and Arabic need an RTL layout, which only applies after a reload.
+  useEffect(() => {
+    if (!languageLoaded) return;
     if (Platform.OS === "web" || I18nManager.isRTL === isRTL) return;
     I18nManager.allowRTL(isRTL);
     I18nManager.forceRTL(isRTL);
-    if (__DEV__) {
-      DevSettings.reload();
-    } else {
-      Updates.reloadAsync().catch((error) =>
-        console.log("Error reloading for RTL:", error)
-      );
+    reloadApp();
+  }, [languageLoaded]);
+
+  // Saves the picked language and restarts the app in it (the layout
+  // direction and every screen's text are set at startup).
+  const changeLanguage = async (code) => {
+    setLanguageOpen(false);
+    if (code === appLanguage) return;
+    track("language_changed", { code });
+    try {
+      if (code === "system") {
+        await AsyncStorage.removeItem(LANGUAGE_KEY);
+      } else {
+        await AsyncStorage.setItem(LANGUAGE_KEY, code);
+      }
+      await flushEvents();
+    } catch (error) {
+      console.log("Error saving the language:", error);
     }
-  }, []);
+    const rtl = RTL_LANGUAGES.includes(code === "system" ? deviceLanguage : code);
+    if (Platform.OS !== "web") {
+      I18nManager.allowRTL(rtl);
+      I18nManager.forceRTL(rtl);
+    }
+    reloadApp();
+  };
 
   useEffect(() => {
     const getTrackingPermission = async () => {
@@ -1775,9 +2053,11 @@ function Main() {
     };
   }, [isTrackingPermission, canRequestAds, adsOff, rewardedUnitId]);
 
-  // Expense currencies are a Pro feature.
+  // Expense currencies and per-expense splits are Pro features.
   useEffect(() => {
-    if (!isPro) setExpenseCurrency(null);
+    if (isPro) return;
+    setExpenseCurrency(null);
+    setSplitOpen(false);
   }, [isPro]);
 
   useEffect(() => {
@@ -1983,6 +2263,10 @@ function Main() {
   };
 
   const toggleSplitOpen = () => {
+    if (!isPro && !splitOpen) {
+      openPro("split");
+      return;
+    }
     setExpenseError("");
     // Opening starts from everyone; closing goes back to everyone.
     setSplitIds(friends.map((friend) => friend.id));
@@ -2553,6 +2837,9 @@ function Main() {
           accessibilityLabel={i18n.t("expenseCurrencyTitle")}
           style={styles.currencyButton}
         >
+          <Text allowFontScaling={false} style={styles.currencyButtonFlag}>
+            {currencyItem(expenseCurrency ?? currencyCode)?.flag}
+          </Text>
           <AppText style={styles.currencyButtonText}>
             {expenseCurrency ?? currencyCode}
           </AppText>
@@ -2575,6 +2862,8 @@ function Main() {
           onSubmitEditing={() => descriptionInput.current?.focus()}
           style={[styles.amountInput, inputDirectionStyle]}
         />
+      </Animated.View>
+      <View style={styles.inputRow}>
         <AppInput
           ref={descriptionInput}
           value={expenseDescription}
@@ -2584,9 +2873,9 @@ function Main() {
           returnKeyType="done"
           submitBehavior="blurAndSubmit"
           onSubmitEditing={addExpense}
-          style={[styles.inputRowSecond, inputDirectionStyle]}
+          style={[styles.inputBelow, inputDirectionStyle]}
         />
-      </Animated.View>
+      </View>
       {expenseCurrency && expenseCurrency !== currencyCode ? (
         <AppText style={styles.conversionHint}>
           {i18n.t("expenseCurrencyHint", { currency: currencyCode })}
@@ -2598,14 +2887,18 @@ function Main() {
         style={styles.splitToggle}
       >
         <Feather name="users" size={16} color={PURPLE} />
-        <AppText style={styles.splitToggleText} numberOfLines={1}>
+        <AppText style={styles.splitToggleText} numberOfLines={2}>
           {i18n.t("splitAdvanced")}
         </AppText>
-        <Feather
-          name={splitOpen ? "chevron-up" : "chevron-down"}
-          size={18}
-          color={PURPLE}
-        />
+        {isPro ? (
+          <Feather
+            name={splitOpen ? "chevron-up" : "chevron-down"}
+            size={18}
+            color={PURPLE}
+          />
+        ) : (
+          <ProBadge />
+        )}
       </TouchableOpacity>
       {splitOpen ? (
         <View style={styles.splitPanel}>
@@ -3013,6 +3306,9 @@ function Main() {
         transparent
         statusBarTranslucent
         navigationBarTranslucent
+        onShow={() =>
+          descriptionScrollRef.current?.scrollTo({ y: 0, animated: false })
+        }
         onRequestClose={() => setShowDescription(false)}
       >
         <View style={styles.modalOverlay}>
@@ -3023,12 +3319,15 @@ function Main() {
             >
               <Feather name="x-circle" size={28} color={PURPLE} />
             </TouchableOpacity>
-            <ScrollView contentContainerStyle={styles.descriptionContent}>
+            <ScrollView
+              ref={descriptionScrollRef}
+              contentContainerStyle={styles.descriptionContent}
+            >
               <Text style={styles.descriptionTitle}>
-                {i18n.t("whatIsJuba")}
+                {RTL_MARK + i18n.t("whatIsJuba")}
               </Text>
               <Text style={styles.descriptionText}>
-                {i18n.t("appDescription")}
+                {RTL_MARK + i18n.t("appDescription")}
               </Text>
               <View style={styles.featuresGrid}>
                 {features.map((feature) => (
@@ -3041,10 +3340,10 @@ function Main() {
                     />
                     <View style={styles.featureTextContainer}>
                       <Text style={[styles.featureTitle, rtlTextStyle]}>
-                        {i18n.t(feature.title)}
+                        {RTL_MARK + i18n.t(feature.title)}
                       </Text>
                       <Text style={[styles.featureDesc, rtlTextStyle]}>
-                        {i18n.t(feature.desc)}
+                        {RTL_MARK + i18n.t(feature.desc)}
                       </Text>
                     </View>
                   </View>
@@ -3052,11 +3351,11 @@ function Main() {
               </View>
               <View style={styles.howItWorksBox}>
                 <Text style={[styles.howItWorksTitle, rtlTextStyle]}>
-                  {i18n.t("howItWorksTitle")}
+                  {RTL_MARK + i18n.t("howItWorksTitle")}
                 </Text>
                 {[1, 2, 3, 4, 5].map((step) => (
                   <Text key={step} style={[styles.howItWorksStep, rtlTextStyle]}>
-                    {`${step}. ${i18n.t(`howStep${step}`)}`}
+                    {`${RTL_MARK}${step}. ${i18n.t(`howStep${step}`)}`}
                   </Text>
                 ))}
               </View>
@@ -3064,7 +3363,7 @@ function Main() {
                 <TouchableOpacity
                   onPress={() =>
                     Linking.openURL(
-                      `${PRIVACY_POLICY_URL}?lang=${isRTL ? "he" : "en"}`
+                      `${PRIVACY_POLICY_URL}?lang=${i18n.locale === "he" ? "he" : "en"}`
                     ).catch(() => {})
                   }
                 >
@@ -3079,7 +3378,7 @@ function Main() {
                 ) : null}
               </View>
               {deviceId ? (
-                <Text selectable style={styles.deviceIdText}>
+                <Text style={styles.deviceIdText}>
                   {`${i18n.t("deviceIdLabel")}: ${deviceId.slice(0, 8)}`}
                 </Text>
               ) : null}
@@ -3140,6 +3439,14 @@ function Main() {
           <Feather name="user-plus" size={24} color="white" />
         </TouchableOpacity>
         <TouchableOpacity
+          onPress={() => setLanguageOpen(true)}
+          hitSlop={10}
+          accessibilityLabel={i18n.t("languageTitle")}
+          style={[styles.headerLanguageButton, { top: insets.top + 10 }]}
+        >
+          <Feather name="globe" size={24} color="white" />
+        </TouchableOpacity>
+        <TouchableOpacity
           onPress={() => openPro("header")}
           hitSlop={8}
           accessibilityLabel={i18n.t("proTitle")}
@@ -3161,32 +3468,21 @@ function Main() {
       </LinearGradient>
 
       <View style={styles.toolbar}>
-        <View style={styles.currencyPicker}>
-          <DropDownPicker
-            open={currencyOpen}
-            setOpen={setCurrencyOpen}
-            value={currencyCode}
-            setValue={setCurrencyCode}
-            onSelectItem={(item) => track("currency_changed", { code: item?.value })}
-            items={Currencies}
-            listMode="MODAL"
-            searchable
-            searchPlaceholder={i18n.t("searchCurrency")}
-            modalProps={{
-              animationType: "slide",
-              statusBarTranslucent: true,
-              navigationBarTranslucent: true,
-            }}
-            modalContentContainerStyle={{
-              paddingTop: insets.top,
-              paddingBottom: insets.bottom,
-            }}
-            style={styles.dropdown}
-            textStyle={styles.dropdownText}
-            searchTextInputProps={{ maxLength: 25, allowFontScaling: false }}
-            labelProps={{ numberOfLines: 1, allowFontScaling: false }}
-          />
-        </View>
+        <TouchableOpacity
+          onPress={() => setCurrencyOpen(true)}
+          accessibilityLabel={i18n.t("listCurrencyTitle")}
+          style={styles.toolbarButton}
+        >
+          <View style={styles.toolbarCurrency}>
+            <Text allowFontScaling={false} style={styles.toolbarFlag}>
+              {currencyItem(currencyCode)?.flag}
+            </Text>
+            <AppText style={styles.toolbarCurrencyCode}>{currencyCode}</AppText>
+          </View>
+          <AppText style={styles.toolbarButtonText} numberOfLines={2}>
+            {i18n.t("currencyLabel")}
+          </AppText>
+        </TouchableOpacity>
         <ToolbarButton
           icon="folder"
           label={i18n.t("savedListsTitle")}
@@ -3274,6 +3570,8 @@ function Main() {
       {renderSavedListsModal()}
       <ExpenseEditorModal
         edit={expenseEdit}
+        isPro={isPro}
+        onLockedSplit={() => openPro("split")}
         friends={friends}
         currencySymbol={currencySymbol}
         onChange={changeExpenseEdit}
@@ -3291,9 +3589,23 @@ function Main() {
         onClose={() => setExpenseEdit(null)}
       />
       <CurrencyPickerModal
+        visible={currencyOpen}
+        title={i18n.t("listCurrencyTitle")}
+        hint={i18n.t("listCurrencyHint")}
+        selected={currencyCode}
+        onSelect={(code) => {
+          if (code !== currencyCode) track("currency_changed", { code });
+          setCurrencyCode(code);
+          setCurrencyOpen(false);
+        }}
+        onClose={() => setCurrencyOpen(false)}
+      />
+      <CurrencyPickerModal
         visible={currencyPickerOpen}
+        title={i18n.t("expenseCurrencyTitle")}
+        hint={i18n.t("expenseCurrencyHint", { currency: currencyCode })}
         selected={expenseCurrency ?? currencyCode}
-        listCurrency={currencyCode}
+        showAttribution
         onSelect={(code) => {
           track("expense_currency", { code });
           setExpenseCurrency(code === currencyCode ? null : code);
@@ -3301,6 +3613,12 @@ function Main() {
           setCurrencyPickerOpen(false);
         }}
         onClose={() => setCurrencyPickerOpen(false)}
+      />
+      <LanguagePickerModal
+        visible={languageOpen}
+        selected={appLanguage}
+        onSelect={changeLanguage}
+        onClose={() => setLanguageOpen(false)}
       />
       <ProModal
         visible={proReason !== null}
@@ -3383,6 +3701,19 @@ const styles = StyleSheet.create({
     position: "absolute",
     start: 16,
   },
+  headerLanguageButton: {
+    position: "absolute",
+    start: 56,
+  },
+  languageIcon: {
+    marginEnd: 14,
+  },
+  languageName: {
+    fontSize: 16,
+    color: "#2B2B2B",
+    // Names in Arabic or Hebrew would otherwise align to the other side.
+    textAlign: "left",
+  },
   headerTitle: {
     color: "white",
     fontSize: moderateScale(44),
@@ -3393,35 +3724,38 @@ const styles = StyleSheet.create({
   },
   toolbar: {
     flexDirection: "row",
-    alignItems: "center",
-    paddingHorizontal: 10,
+    alignItems: "flex-start",
+    paddingHorizontal: 4,
     paddingVertical: 8,
     backgroundColor: "white",
     borderBottomWidth: 1,
     borderBottomColor: "#E0E0E0",
   },
-  currencyPicker: {
-    flex: 1,
-    marginEnd: 4,
-  },
-  dropdown: {
-    backgroundColor: "#fafafa",
-    borderColor: "#CECECE",
-    minHeight: 44,
-  },
-  dropdownText: {
-    fontFamily: "Varela",
-    fontSize: 14,
-  },
   toolbarButton: {
-    width: 60,
+    flex: 1,
     alignItems: "center",
     paddingHorizontal: 2,
   },
   toolbarButtonText: {
-    fontSize: 10,
+    fontSize: 12,
+    lineHeight: 15,
     color: PURPLE,
-    marginTop: 2,
+    marginTop: 3,
+    textAlign: "center",
+  },
+  toolbarCurrency: {
+    flexDirection: "row",
+    alignItems: "center",
+    height: 22,
+  },
+  toolbarFlag: {
+    fontSize: 18,
+  },
+  toolbarCurrencyCode: {
+    color: PURPLE,
+    fontSize: 14,
+    fontWeight: "bold",
+    marginStart: 4,
   },
   scrollContent: {
     alignItems: "center",
@@ -3532,12 +3866,11 @@ const styles = StyleSheet.create({
   inputRowButton: {
     marginStart: 8,
   },
-  inputRowSecond: {
-    flex: 1.6,
-    marginStart: 8,
-  },
   amountInput: {
     flex: 1,
+  },
+  inputBelow: {
+    marginTop: 4,
   },
   errorText: {
     color: "#E53935",
@@ -3674,13 +4007,28 @@ const styles = StyleSheet.create({
   splitToggle: {
     flexDirection: "row",
     alignItems: "center",
-    alignSelf: "flex-start",
+    alignSelf: "stretch",
     marginTop: 10,
   },
   splitToggleText: {
+    flexShrink: 1,
     color: PURPLE,
     fontSize: 14,
     marginHorizontal: 6,
+  },
+  proBadge: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 10,
+    backgroundColor: PURPLE,
+  },
+  proBadgeText: {
+    color: "white",
+    fontSize: 11,
+    fontWeight: "bold",
+    marginStart: 3,
   },
   splitPanel: {
     marginTop: 8,
@@ -3716,6 +4064,17 @@ const styles = StyleSheet.create({
   },
   editorSectionLabel: {
     marginTop: 14,
+  },
+  editorSectionHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  flexShrink: {
+    flexShrink: 1,
+  },
+  lockedChips: {
+    opacity: 0.55,
   },
   dangerButton: {
     borderColor: DANGER,
@@ -4267,23 +4626,134 @@ const styles = StyleSheet.create({
     fontWeight: "bold",
     marginStart: 4,
   },
-  currencySheet: {
-    maxHeight: "85%",
+  sheetOverlay: {
+    flex: 1,
+    backgroundColor: "rgba(0, 0, 0, 0.5)",
+  },
+  sheet: {
+    backgroundColor: "white",
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    paddingHorizontal: 16,
+    maxHeight: "88%",
+    minHeight: "60%",
+  },
+  sheetHandle: {
+    alignSelf: "center",
+    width: 40,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: "#E0E0E0",
+    marginTop: 8,
+    marginBottom: 6,
+  },
+  sheetHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingVertical: 6,
+  },
+  sheetTitle: {
+    fontSize: 20,
+    color: PURPLE,
+  },
+  sheetHint: {
+    color: "#757575",
+    fontSize: 13,
+    marginBottom: 4,
+  },
+  sheetSection: {
+    color: "#757575",
+    fontSize: 13,
+    marginTop: 14,
+    marginBottom: 8,
+  },
+  searchBox: {
+    flexDirection: "row",
+    alignItems: "center",
+    height: 46,
+    marginTop: 8,
+    paddingHorizontal: 12,
+    borderRadius: 23,
+    backgroundColor: "#F3EEF5",
+  },
+  searchInput: {
+    flex: 1,
+    minWidth: 0,
+    height: "100%",
+    marginHorizontal: 8,
+    fontFamily: "Varela",
+    fontSize: 16,
+    color: "#2B2B2B",
+  },
+  popularGrid: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    marginHorizontal: -4,
+  },
+  popularCell: {
+    width: "33.33%",
+    padding: 4,
+  },
+  popularChip: {
+    alignItems: "center",
+    paddingVertical: 10,
+    borderRadius: 14,
+    borderWidth: 1.5,
+    borderColor: "#EEE6F1",
+    backgroundColor: "#FBF8FC",
+  },
+  popularChipActive: {
+    borderColor: PURPLE,
+    backgroundColor: "#F3E6F8",
+  },
+  popularFlag: {
+    fontSize: 24,
+  },
+  popularCode: {
+    fontSize: 15,
+    marginTop: 2,
+  },
+  popularCodeActive: {
+    color: PURPLE,
+  },
+  popularSymbol: {
+    color: "#9E9E9E",
+    fontSize: 12,
   },
   currencyList: {
-    marginTop: 10,
     flexGrow: 0,
     flexShrink: 1,
   },
   currencyRow: {
     flexDirection: "row",
     alignItems: "center",
-    paddingVertical: 11,
-    paddingHorizontal: 8,
-    borderRadius: 8,
+    paddingVertical: 10,
+    paddingHorizontal: 10,
+    borderRadius: 12,
   },
   currencyRowActive: {
     backgroundColor: "#F3E6F8",
+  },
+  currencyFlag: {
+    fontSize: 26,
+    marginEnd: 12,
+  },
+  currencyName: {
+    fontSize: 15,
+  },
+  currencyCode: {
+    color: "#9E9E9E",
+    fontSize: 12,
+    marginTop: 1,
+  },
+  currencySymbol: {
+    color: "#757575",
+    fontSize: 15,
+    marginStart: 8,
+  },
+  currencyCheck: {
+    marginStart: 10,
   },
   ratesAttribution: {
     color: "#9E9E9E",
@@ -4302,6 +4772,10 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: "#CECECE",
     backgroundColor: "#FBF6FC",
+  },
+  currencyButtonFlag: {
+    fontSize: 18,
+    marginEnd: 6,
   },
   currencyButtonText: {
     color: PURPLE,
