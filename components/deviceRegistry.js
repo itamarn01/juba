@@ -12,6 +12,7 @@ const SUPABASE_ANON_KEY = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY;
 
 const DEVICE_ID_KEY = "deviceId";
 const ADS_DISABLED_KEY = "adsDisabled";
+const PRO_OVERRIDE_KEY = "proOverride";
 
 export const isConfigured = () => !!SUPABASE_URL && !!SUPABASE_ANON_KEY;
 
@@ -59,13 +60,24 @@ export const getCachedAdsDisabled = async () => {
   }
 };
 
-// Records the device as seen now and returns whether its ads are disabled,
+// JUBA Pro set for this device in the admin panel: "grant", "revoke" or
+// null (follow the Google Play purchase). Cached for offline launches.
+export const getCachedProOverride = async () => {
+  try {
+    const value = await AsyncStorage.getItem(PRO_OVERRIDE_KEY);
+    return value === "grant" || value === "revoke" ? value : null;
+  } catch {
+    return null;
+  }
+};
+
+// Records the device as seen now and returns { adsDisabled, proOverride },
 // or null when the registry can't be reached.
 export const registerDevice = async ({ launch = false } = {}) => {
   if (!isConfigured()) return null;
   try {
     const locale = getLocales()[0];
-    const { data } = await callRpc("register_device", {
+    const { data } = await callRpc("register_device_v2", {
       p_device_id: await getDeviceId(),
       p_platform: Platform.OS,
       p_app_version: Constants.expoConfig?.version ?? null,
@@ -73,9 +85,16 @@ export const registerDevice = async ({ launch = false } = {}) => {
       p_region: locale?.regionCode ?? null,
       p_launch: launch,
     });
-    const adsDisabled = data === true;
-    await AsyncStorage.setItem(ADS_DISABLED_KEY, String(adsDisabled));
-    return adsDisabled;
+    const adsDisabled = data?.ads_disabled === true;
+    const proOverride =
+      data?.pro_override === "grant" || data?.pro_override === "revoke"
+        ? data.pro_override
+        : null;
+    await AsyncStorage.multiSet([
+      [ADS_DISABLED_KEY, String(adsDisabled)],
+      [PRO_OVERRIDE_KEY, proOverride ?? ""],
+    ]);
+    return { adsDisabled, proOverride };
   } catch (error) {
     console.log("Error registering device:", error?.message ?? error);
     return null;

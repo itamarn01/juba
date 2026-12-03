@@ -3,7 +3,7 @@
     "name": "JUBA",
     "slug": "JUBA",
     "version": "1.3.0",
-    "orientation": "portrait",
+    "orientation": "default",
     "icon": "./assets/icon-apple.png",
     "userInterfaceStyle": "light",
     "newArchEnabled": true,

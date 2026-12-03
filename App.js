@@ -17,6 +17,7 @@ import {
   FlatList,
   TouchableOpacity,
   Dimensions,
+  useWindowDimensions,
   Modal,
   I18nManager,
   KeyboardAvoidingView,
@@ -29,6 +30,7 @@ import {
   Pressable,
   InputAccessoryView,
   BackHandler,
+  AccessibilityInfo,
   DevSettings,
   AppState,
 } from "react-native";
@@ -80,6 +82,7 @@ import {
 } from "./components/savedLists";
 import {
   getCachedAdsDisabled,
+  getCachedProOverride,
   getDeviceId,
   registerDevice,
 } from "./components/deviceRegistry";
@@ -89,12 +92,22 @@ import { createReportPdf } from "./components/pdfReport";
 import { flushEvents, startAnalytics, track } from "./components/analytics";
 
 SplashScreen.preventAutoHideAsync();
-const windowWidth = Dimensions.get("window").width;
-const windowHeight = Dimensions.get("window").height;
+// The app turns with the device and runs on tablets, so sizes are scaled by
+// the screen's short and long sides (the same in either orientation), capped
+// so tablets don't get giant text.
+const screen = Dimensions.get("window");
+const shortSide = Math.min(screen.width, screen.height);
+const longSide = Math.max(screen.width, screen.height);
 const GuideLineBaseWidth = 414;
 const GuideLineBaseHeight = 896;
-const horizontalScale = (size) => (windowWidth / GuideLineBaseWidth) * size;
-const verticalScale = (size) => (windowHeight / GuideLineBaseHeight) * size;
+const horizontalScale = (size) =>
+  (Math.min(shortSide, 520) / GuideLineBaseWidth) * size;
+const verticalScale = (size) =>
+  (Math.min(longSide, 1000) / GuideLineBaseHeight) * size;
+// Width of the results card, and of the shared image drawn from it.
+const RESULTS_WIDTH = Math.min(shortSide * 0.95, 560);
+// The widest content gets on tablets and in landscape.
+const CONTENT_MAX_WIDTH = 640;
 const moderateScale = (size, factor = 0.5) =>
   size + (horizontalScale(size) - size) * factor;
 
@@ -709,6 +722,165 @@ const LanguagePickerModal = ({ visible, selected, onSelect, onClose }) => {
         </View>
       </View>
     </Modal>
+  );
+};
+
+// The opening animation. It starts exactly like the native splash screen
+// (the logo on white), then the logo bounces, a purple circle opens out from
+// it, the letters of JUBA drop in, and it all fades to reveal the app.
+const INTRO_LETTERS = ["J", "U", "B", "A"];
+const LaunchIntro = ({ onDone }) => {
+  const logo = useRef(new Animated.Value(0)).current;
+  const circle = useRef(new Animated.Value(0)).current;
+  const letters = useRef(INTRO_LETTERS.map(() => new Animated.Value(0))).current;
+  const fade = useRef(new Animated.Value(1)).current;
+  useEffect(() => {
+    let animation = null;
+    let cancelled = false;
+    AccessibilityInfo.isReduceMotionEnabled()
+      .catch(() => false)
+      .then((reduceMotion) => {
+        if (cancelled) return;
+        if (reduceMotion) {
+          animation = Animated.timing(fade, {
+            toValue: 0,
+            duration: 200,
+            useNativeDriver: true,
+          });
+        } else {
+          animation = Animated.sequence([
+            Animated.parallel([
+              Animated.spring(logo, {
+                toValue: 1,
+                friction: 4,
+                tension: 70,
+                useNativeDriver: true,
+              }),
+              Animated.timing(circle, {
+                toValue: 1,
+                duration: 480,
+                delay: 180,
+                easing: Easing.out(Easing.cubic),
+                useNativeDriver: true,
+              }),
+              Animated.stagger(
+                70,
+                letters.map((letter) =>
+                  Animated.spring(letter, {
+                    toValue: 1,
+                    friction: 5,
+                    tension: 90,
+                    delay: 300,
+                    useNativeDriver: true,
+                  })
+                )
+              ),
+            ]),
+            Animated.timing(fade, {
+              toValue: 0,
+              duration: 280,
+              easing: Easing.in(Easing.quad),
+              useNativeDriver: true,
+            }),
+          ]);
+        }
+        animation.start(() => onDone());
+      });
+    return () => {
+      cancelled = true;
+      animation?.stop();
+    };
+  }, []);
+  const circleSize = longSide * 2.4;
+  return (
+    <Animated.View
+      pointerEvents="none"
+      style={[
+        styles.intro,
+        {
+          opacity: fade,
+          transform: [
+            {
+              scale: fade.interpolate({ inputRange: [0, 1], outputRange: [1.08, 1] }),
+            },
+          ],
+        },
+      ]}
+    >
+      <Animated.View
+        style={{
+          position: "absolute",
+          width: circleSize,
+          height: circleSize,
+          borderRadius: circleSize / 2,
+          overflow: "hidden",
+          transform: [{ scale: circle }],
+        }}
+      >
+        <LinearGradient
+          colors={GRADIENT}
+          start={{ x: 0.2, y: 0.2 }}
+          end={{ x: 0.8, y: 0.8 }}
+          style={styles.flex}
+        />
+      </Animated.View>
+      <Animated.View
+        style={[
+          styles.introLogo,
+          {
+            transform: [
+              {
+                scale: logo.interpolate({
+                  inputRange: [0, 0.5, 1],
+                  outputRange: [1, 1.3, 1],
+                }),
+              },
+              {
+                rotate: logo.interpolate({
+                  inputRange: [0, 0.5, 1],
+                  outputRange: ["0deg", "-12deg", "0deg"],
+                }),
+              },
+            ],
+          },
+        ]}
+      >
+        <Image
+          source={require("./assets/icon-apple.png")}
+          style={styles.introLogoImage}
+        />
+      </Animated.View>
+      <View style={styles.introLetters}>
+        {INTRO_LETTERS.map((char, index) => (
+          <Animated.Text
+            key={char}
+            allowFontScaling={false}
+            style={[
+              styles.introLetter,
+              {
+                opacity: letters[index],
+                transform: [
+                  {
+                    translateY: letters[index].interpolate({
+                      inputRange: [0, 1],
+                      outputRange: [-40, 0],
+                    }),
+                  },
+                  {
+                    scale: letters[index].interpolate({
+                      inputRange: [0, 1],
+                      outputRange: [0.4, 1],
+                    }),
+                  },
+                ],
+              },
+            ]}
+          >
+            {char}
+          </Animated.Text>
+        ))}
+      </View>
+    </Animated.View>
   );
 };
 
@@ -1597,6 +1769,7 @@ const ShareFooter = () => (
 
 function Main() {
   const insets = useSafeAreaInsets();
+  const { height: screenHeight } = useWindowDimensions();
   const [fontsLoaded, fontError] = useFonts({
     Varela: require("./assets/fonts/Varela.ttf"),
   });
@@ -1604,6 +1777,7 @@ function Main() {
   const [trackingPermissionProcessEnd, setTrackingPermissionProcessEnd] =
     useState(false);
   const [showDescription, setShowDescription] = useState(false);
+  const [launchIntroDone, setLaunchIntroDone] = useState(false);
   const [languageLoaded, setLanguageLoaded] = useState(false);
   // "system" or the code of the language picked in the app.
   const [appLanguage, setAppLanguage] = useState("system");
@@ -1677,6 +1851,9 @@ function Main() {
   // Assumed done until storage says otherwise, so a read error never skips ads.
   const firstCalcDoneRef = useRef(true);
   const [adsDisabled, setAdsDisabled] = useState(false);
+  // Pro set from the admin panel: "grant", "revoke" or null (the purchase).
+  const [proOverride, setProOverride] = useState(null);
+  const [proOverrideLoaded, setProOverrideLoaded] = useState(false);
   const [deviceId, setDeviceId] = useState("");
   // Google's consent form (UMP) for the EEA, UK and Switzerland. Elsewhere
   // canRequestAds is true without asking.
@@ -1689,7 +1866,14 @@ function Main() {
   const [saveShakeStyle, shakeSave] = useShake();
   const [expenseEditShakeStyle, shakeExpenseEdit] = useShake();
   const toast = useToast();
-  const { isPro, proReady, proPrice, buyPro, restorePro, buying } = usePro({
+  const {
+    isPro: purchasedPro,
+    proReady,
+    proPrice,
+    buyPro,
+    restorePro,
+    buying,
+  } = usePro({
     onUnlocked: () => {
       track("pro_purchased");
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(
@@ -1703,6 +1887,9 @@ function Main() {
       toast.show(i18n.t("tipError"));
     },
   });
+  // The admin panel can give Pro for free or hide a purchase (for testing).
+  const isPro =
+    proOverride === "grant" || (proOverride !== "revoke" && purchasedPro);
   const adsOff = adsDisabled || isPro;
 
   const currencySymbol = findCurrency(currencyCode)?.symbol ?? currencyCode;
@@ -1716,6 +1903,7 @@ function Main() {
     trackingPermissionProcessEnd &&
     draftLoaded &&
     proReady &&
+    proOverrideLoaded &&
     languageLoaded;
 
   // Restores the list from the last session, so closing the app (or Android
@@ -1831,10 +2019,17 @@ function Main() {
   useEffect(() => {
     let cancelled = false;
     const sync = async (launch = false) => {
-      const disabled = await registerDevice({ launch });
-      if (!cancelled && disabled !== null) setAdsDisabled(disabled);
+      const status = await registerDevice({ launch });
+      if (cancelled || !status) return;
+      setAdsDisabled(status.adsDisabled);
+      setProOverride(status.proOverride);
     };
 
+    getCachedProOverride()
+      .then((override) => {
+        if (!cancelled && override) setProOverride(override);
+      })
+      .finally(() => !cancelled && setProOverrideLoaded(true));
     getCachedAdsDisabled().then((disabled) => {
       if (!cancelled && disabled) setAdsDisabled(true);
     });
@@ -1953,6 +2148,12 @@ function Main() {
   useEffect(() => {
     if (!appReady) return;
     SplashScreen.hideAsync().catch(() => {});
+  }, [appReady]);
+
+  // After the opening animation: the "list restored" note, and the "What is
+  // JUBA" screen on the first launch.
+  useEffect(() => {
+    if (!launchIntroDone) return;
     if (draftRestoredRef.current) toast.show(i18n.t("draftRestored"));
     (async () => {
       try {
@@ -1964,7 +2165,7 @@ function Main() {
       track("intro_shown");
       setShowDescription(true);
     })();
-  }, [appReady]);
+  }, [launchIntroDone]);
 
   useEffect(() => {
     if (!canRequestAds || adsOff) return;
@@ -3119,7 +3320,7 @@ function Main() {
         <View
           style={[
             styles.resultsCard,
-            { maxHeight: windowHeight - insets.top - insets.bottom - 32 },
+            { maxHeight: screenHeight - insets.top - insets.bottom - 32 },
           ]}
         >
           <TouchableOpacity
@@ -3217,7 +3418,7 @@ function Main() {
         <View
           style={[
             styles.dialogCard,
-            { maxHeight: windowHeight - insets.top - insets.bottom - 32 },
+            { maxHeight: screenHeight - insets.top - insets.bottom - 32 },
           ]}
         >
           <AppText style={styles.dialogTitle}>
@@ -3393,11 +3594,9 @@ function Main() {
     return (
       <View style={styles.loadingContainer}>
         <Image
-          style={styles.loadingImage}
-          source={require("./assets/JubaGif.gif")}
-          resizeMode="contain"
+          style={styles.introLogoImage}
+          source={require("./assets/icon-apple.png")}
         />
-        <Text style={styles.loadingText}>{i18n.t("loadingText")}</Text>
       </View>
     );
   }
@@ -3620,6 +3819,9 @@ function Main() {
         onSelect={changeLanguage}
         onClose={() => setLanguageOpen(false)}
       />
+      {launchIntroDone ? null : (
+        <LaunchIntro onDone={() => setLaunchIntroDone(true)} />
+      )}
       <ProModal
         visible={proReason !== null}
         isPro={isPro}
@@ -3675,13 +3877,6 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     alignItems: "center",
     backgroundColor: "white",
-  },
-  loadingImage: {
-    width: horizontalScale(200),
-    height: verticalScale(200),
-  },
-  loadingText: {
-    fontSize: moderateScale(20),
   },
   header: {
     alignItems: "center",
@@ -3771,6 +3966,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "flex-start",
     width: "92%",
+    maxWidth: CONTENT_MAX_WIDTH,
     marginBottom: 12,
   },
   stepItem: {
@@ -3820,6 +4016,7 @@ const styles = StyleSheet.create({
     backgroundColor: "white",
     borderRadius: moderateScale(12),
     width: "92%",
+    maxWidth: CONTENT_MAX_WIDTH,
     padding: 16,
     elevation: 2,
     shadowColor: "#000",
@@ -4016,6 +4213,40 @@ const styles = StyleSheet.create({
     fontSize: 14,
     marginHorizontal: 6,
   },
+  intro: {
+    ...StyleSheet.absoluteFillObject,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "white",
+    overflow: "hidden",
+  },
+  introLogo: {
+    width: 128,
+    height: 128,
+    borderRadius: 32,
+    backgroundColor: "white",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  introLogoImage: {
+    width: 100,
+    height: 100,
+  },
+  introLetters: {
+    position: "absolute",
+    top: "50%",
+    marginTop: 90,
+    flexDirection: "row",
+    // Letters of a Latin brand name, so always left to right.
+    direction: "ltr",
+  },
+  introLetter: {
+    color: "white",
+    fontFamily: "Varela",
+    fontSize: 52,
+    letterSpacing: 6,
+    marginHorizontal: 2,
+  },
   proBadge: {
     flexDirection: "row",
     alignItems: "center",
@@ -4143,6 +4374,7 @@ const styles = StyleSheet.create({
   navRow: {
     flexDirection: "row",
     width: "92%",
+    maxWidth: CONTENT_MAX_WIDTH,
     marginTop: 14,
   },
   button: {
@@ -4193,6 +4425,7 @@ const styles = StyleSheet.create({
     backgroundColor: "white",
     borderRadius: 16,
     width: "90%",
+    maxWidth: 520,
     padding: 18,
     elevation: 6,
   },
@@ -4209,7 +4442,8 @@ const styles = StyleSheet.create({
   resultsCard: {
     backgroundColor: "white",
     borderRadius: 16,
-    width: windowWidth * 0.95,
+    width: RESULTS_WIDTH,
+    maxWidth: "95%",
     paddingBottom: 12,
     paddingHorizontal: 8,
     elevation: 6,
@@ -4224,8 +4458,9 @@ const styles = StyleSheet.create({
   shareSnapshot: {
     position: "absolute",
     top: 0,
-    left: windowWidth * 2,
-    width: windowWidth * 0.95,
+    // Far off-screen in either orientation.
+    left: longSide * 2,
+    width: RESULTS_WIDTH,
     paddingHorizontal: 20,
   },
   shareFooter: {
@@ -4323,7 +4558,7 @@ const styles = StyleSheet.create({
     borderBottomColor: "grey",
   },
   transferPerson: {
-    width: windowWidth * 0.2,
+    width: RESULTS_WIDTH * 0.21,
     alignItems: "center",
   },
   transferName: {
@@ -4401,6 +4636,7 @@ const styles = StyleSheet.create({
     backgroundColor: "#fff",
     borderRadius: 18,
     width: "90%",
+    maxWidth: 520,
     maxHeight: "85%",
     elevation: 6,
     shadowColor: "#000",
@@ -4527,6 +4763,7 @@ const styles = StyleSheet.create({
     backgroundColor: "white",
     borderRadius: 20,
     width: "92%",
+    maxWidth: 520,
     maxHeight: "90%",
     overflow: "hidden",
     elevation: 8,
@@ -4631,6 +4868,9 @@ const styles = StyleSheet.create({
     backgroundColor: "rgba(0, 0, 0, 0.5)",
   },
   sheet: {
+    width: "100%",
+    maxWidth: CONTENT_MAX_WIDTH,
+    alignSelf: "center",
     backgroundColor: "white",
     borderTopLeftRadius: 24,
     borderTopRightRadius: 24,
