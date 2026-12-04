@@ -14,8 +14,10 @@ import {
   Keyboard,
   Image,
   ScrollView,
+  FlatList,
   TouchableOpacity,
   Dimensions,
+  useWindowDimensions,
   Modal,
   I18nManager,
   KeyboardAvoidingView,
@@ -23,8 +25,12 @@ import {
   Alert,
   Linking,
   Animated,
+  Easing,
+  LayoutAnimation,
+  Pressable,
   InputAccessoryView,
   BackHandler,
+  AccessibilityInfo,
   DevSettings,
   AppState,
 } from "react-native";
@@ -33,15 +39,19 @@ import {
   BannerAdSize,
   TestIds,
   InterstitialAd,
+  RewardedAd,
+  RewardedAdEventType,
   AdEventType,
   mobileAds,
+  AdsConsent,
+  AdsConsentPrivacyOptionsRequirementStatus,
 } from "react-native-google-mobile-ads";
 import { captureRef } from "react-native-view-shot";
 import Share from "react-native-share";
 import * as StoreReview from "expo-store-review";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { I18n } from "i18n-js";
-import { Feather, MaterialIcons, FontAwesome } from "@expo/vector-icons";
+import { Feather } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
 import { getLocales } from "expo-localization";
 import { useFonts } from "expo-font";
@@ -55,7 +65,6 @@ import {
   useSafeAreaInsets,
 } from "react-native-safe-area-context";
 import axios from "axios";
-import DropDownPicker from "react-native-dropdown-picker";
 import { requestTrackingPermission } from "react-native-tracking-transparency";
 import Translations from "./components/languages";
 import Currencies from "./components/currencies";
@@ -65,25 +74,45 @@ import {
   getSplitWith,
   sumExpenses,
 } from "./components/settlement";
-import { loadSavedLists, writeSavedLists } from "./components/savedLists";
+import {
+  loadDraft,
+  loadSavedLists,
+  writeDraft,
+  writeSavedLists,
+} from "./components/savedLists";
 import {
   getCachedAdsDisabled,
+  getCachedProOverride,
   getDeviceId,
   registerDevice,
 } from "./components/deviceRegistry";
-import { useTipJar } from "./components/tipJar";
+import { usePro } from "./components/pro";
+import { getRate } from "./components/exchangeRates";
+import { createReportPdf } from "./components/pdfReport";
+import { flushEvents, startAnalytics, track } from "./components/analytics";
 
 SplashScreen.preventAutoHideAsync();
-const windowWidth = Dimensions.get("window").width;
-const windowHeight = Dimensions.get("window").height;
+// The app turns with the device and runs on tablets, so sizes are scaled by
+// the screen's short and long sides (the same in either orientation), capped
+// so tablets don't get giant text.
+const screen = Dimensions.get("window");
+const shortSide = Math.min(screen.width, screen.height);
+const longSide = Math.max(screen.width, screen.height);
 const GuideLineBaseWidth = 414;
 const GuideLineBaseHeight = 896;
-const horizontalScale = (size) => (windowWidth / GuideLineBaseWidth) * size;
-const verticalScale = (size) => (windowHeight / GuideLineBaseHeight) * size;
+const horizontalScale = (size) =>
+  (Math.min(shortSide, 520) / GuideLineBaseWidth) * size;
+const verticalScale = (size) =>
+  (Math.min(longSide, 1000) / GuideLineBaseHeight) * size;
+// Width of the results card, and of the shared image drawn from it.
+const RESULTS_WIDTH = Math.min(shortSide * 0.95, 560);
+// The widest content gets on tablets and in landscape.
+const CONTENT_MAX_WIDTH = 640;
 const moderateScale = (size, factor = 0.5) =>
   size + (horizontalScale(size) - size) * factor;
 
 const PURPLE = "#88209B";
+const DANGER = "#E53935";
 const GRADIENT = ["#BD1865", "#88209B"];
 
 let { languageCode, currencyCode: localeCurrencyCode } = getLocales()[0];
@@ -94,11 +123,43 @@ if (languageCode === "iw") {
 const i18n = new I18n(Translations);
 i18n.enableFallback = true;
 i18n.defaultLocale = "en";
-i18n.locale = Object.prototype.hasOwnProperty.call(Translations, languageCode)
-  ? languageCode
-  : "en";
 i18n.missingBehavior = "guess";
-const isRTL = i18n.locale === "he";
+
+// The app's language: the device's, unless one was picked in the app (saved
+// under LANGUAGE_KEY and applied before the first screen). Hebrew and Arabic
+// are laid out right to left, which only takes effect after a reload.
+const LANGUAGE_KEY = "appLanguage";
+const RTL_LANGUAGES = ["he", "ar"];
+const LANGUAGES = [
+  { code: "en", name: "English" },
+  { code: "ar", name: "العربية" },
+  { code: "he", name: "עברית" },
+  { code: "es", name: "Español" },
+  { code: "fr", name: "Français" },
+  { code: "pt", name: "Português" },
+  { code: "de", name: "Deutsch" },
+  { code: "it", name: "Italiano" },
+  { code: "ru", name: "Русский" },
+  { code: "tr", name: "Türkçe" },
+  { code: "hi", name: "हिन्दी" },
+  { code: "zh", name: "中文" },
+  { code: "ja", name: "日本語" },
+  { code: "ko", name: "한국어" },
+].filter((language) => Translations[language.code]);
+const supportsLanguage = (code) =>
+  Object.prototype.hasOwnProperty.call(Translations, code);
+const deviceLanguage = supportsLanguage(languageCode) ? languageCode : "en";
+let isRTL = false;
+// Android picks a paragraph's direction from its first letter, so a Hebrew
+// or Arabic line that starts with "JUBA" would be laid out left to right. A
+// leading right-to-left mark keeps it RTL.
+let RTL_MARK = "";
+const applyLanguage = (code) => {
+  i18n.locale = supportsLanguage(code) ? code : deviceLanguage;
+  isRTL = RTL_LANGUAGES.includes(i18n.locale);
+  RTL_MARK = isRTL ? "\u200f" : "";
+};
+applyLanguage(deviceLanguage);
 
 const isAndroid = Platform.OS === "android";
 const adUnitId = __DEV__
@@ -106,17 +167,28 @@ const adUnitId = __DEV__
   : isAndroid
   ? "ca-app-pub-8754599705550429/2706265136"
   : "ca-app-pub-8754599705550429/4186593720";
-const adUnitId2 = __DEV__
-  ? TestIds.ADAPTIVE_BANNER
-  : isAndroid
-  ? "ca-app-pub-8754599705550429/2522696253"
-  : "ca-app-pub-8754599705550429/8937907272";
 const adUnitIdInterstitial = __DEV__
   ? TestIds.INTERSTITIAL
   : isAndroid
   ? "ca-app-pub-8754599705550429/7575448434"
   : "ca-app-pub-8754599705550429/2597147010";
-const adKeywords = ["fashion", "clothing", "food", "cooking", "fruit"];
+// JUBA is used for trips, nights out and shared homes.
+const adKeywords = [
+  "travel",
+  "flights",
+  "hotels",
+  "vacation",
+  "restaurants",
+  "budget",
+];
+
+// The interstitial before the results is skipped on a device's first
+// calculation, and shown at most once every few minutes, because people
+// recalculate after every fix.
+const FIRST_CALC_DONE_KEY = "firstCalcDone";
+const INTERSTITIAL_INTERVAL_MS = 4 * 60 * 1000;
+// The "What is JUBA" intro opens by itself only on the first launch.
+const INTRO_SEEN_KEY = "introSeen";
 
 const findCurrency = (code) => Currencies.find((item) => item.value === code);
 const defaultCurrencyCode = findCurrency(localeCurrencyCode)
@@ -149,6 +221,7 @@ const formatAmount = (amount) =>
 const PLAY_STORE_URL =
   "https://play.google.com/store/apps/details?id=com.gigtunetry.JUBA";
 const APP_STORE_URL = "https://apps.apple.com/app/id6502645038";
+const PRIVACY_POLICY_URL = "https://juba-backend.vercel.app/privacy";
 
 // Store links for shared messages. The Play link carries a UTM referrer, so
 // installs that came from shares show up in Play Console acquisition reports.
@@ -203,6 +276,16 @@ function getUpdateStatus(currentVersion, latestVersion) {
   return (current[2] || 0) < (latest[2] || 0) ? "recommendToUpdate" : "noUpdate";
 }
 
+const reloadApp = () => {
+  if (__DEV__) {
+    DevSettings.reload();
+  } else {
+    Updates.reloadAsync().catch((error) =>
+      console.log("Error reloading the app:", error)
+    );
+  }
+};
+
 const showUpdateAlert = (title, message, mandatory) => {
   const openStore = () => {
     const link = Platform.OS === "ios" ? APP_STORE_URL : PLAY_STORE_URL;
@@ -210,8 +293,8 @@ const showUpdateAlert = (title, message, mandatory) => {
       console.error("An error occurred", err)
     );
   };
-  const buttons = [{ text: "Update", onPress: openStore }];
-  if (!mandatory) buttons.unshift({ text: "Cancel", style: "cancel" });
+  const buttons = [{ text: i18n.t("updateButton"), onPress: openStore }];
+  if (!mandatory) buttons.unshift({ text: i18n.t("laterButton"), style: "cancel" });
   Alert.alert(title, message, buttons, { cancelable: false });
 };
 
@@ -235,31 +318,56 @@ function useShake() {
   return [{ transform: [{ translateX }] }, shake];
 }
 
+// A short message at the bottom of the screen. With an action (such as
+// "Undo") it stays a little longer and shows a button.
 function useToast() {
   const [message, setMessage] = useState(null);
+  const [action, setAction] = useState(null);
   const opacity = useRef(new Animated.Value(0)).current;
+  const translateY = useRef(new Animated.Value(20)).current;
   const timer = useRef(null);
+  const hide = useCallback(() => {
+    clearTimeout(timer.current);
+    Animated.parallel([
+      Animated.timing(opacity, {
+        toValue: 0,
+        duration: 200,
+        useNativeDriver: true,
+      }),
+      Animated.timing(translateY, {
+        toValue: 20,
+        duration: 200,
+        useNativeDriver: true,
+      }),
+    ]).start(({ finished }) => {
+      if (!finished) return;
+      setMessage(null);
+      setAction(null);
+    });
+  }, [opacity, translateY]);
   const show = useCallback(
-    (text) => {
+    (text, nextAction = null) => {
       clearTimeout(timer.current);
       setMessage(text);
-      Animated.timing(opacity, {
-        toValue: 1,
-        duration: 150,
-        useNativeDriver: true,
-      }).start();
-      timer.current = setTimeout(() => {
+      setAction(nextAction);
+      Animated.parallel([
         Animated.timing(opacity, {
-          toValue: 0,
-          duration: 250,
+          toValue: 1,
+          duration: 150,
           useNativeDriver: true,
-        }).start(({ finished }) => finished && setMessage(null));
-      }, 1800);
+        }),
+        Animated.spring(translateY, {
+          toValue: 0,
+          friction: 7,
+          useNativeDriver: true,
+        }),
+      ]).start();
+      timer.current = setTimeout(hide, nextAction ? 4000 : 1800);
     },
-    [opacity]
+    [opacity, translateY, hide]
   );
   useEffect(() => () => clearTimeout(timer.current), []);
-  return { message, opacity, show };
+  return { message, action, opacity, translateY, show, hide };
 }
 
 const AppText = ({ style, ...props }) => (
@@ -279,13 +387,135 @@ const AppInput = forwardRef(({ style, ...props }, ref) => (
   />
 ));
 
-const GradientButton = ({ title, icon, onPress, style, small }) => (
-  <TouchableOpacity onPress={onPress} activeOpacity={0.8} style={style}>
+// Animates the layout change caused by the next state update: rows that are
+// removed fade out and the rows below slide into place.
+const animateNextLayout = () => {
+  try {
+    LayoutAnimation.configureNext({
+      duration: 220,
+      update: { type: LayoutAnimation.Types.easeInEaseOut },
+      delete: {
+        type: LayoutAnimation.Types.easeInEaseOut,
+        property: LayoutAnimation.Properties.opacity,
+      },
+    });
+  } catch (error) {
+    console.log("Error animating layout:", error);
+  }
+};
+
+// Shrinks slightly while pressed and springs back, like a physical button.
+const PressScale = ({ onPress, style, innerStyle, disabled, children, ...props }) => {
+  const scale = useRef(new Animated.Value(1)).current;
+  const springTo = (toValue) =>
+    Animated.spring(scale, {
+      toValue,
+      speed: 40,
+      bounciness: toValue === 1 ? 8 : 0,
+      useNativeDriver: true,
+    }).start();
+  return (
+    <Pressable
+      onPress={onPress}
+      onPressIn={() => springTo(0.95)}
+      onPressOut={() => springTo(1)}
+      disabled={disabled}
+      style={style}
+      {...props}
+    >
+      <Animated.View style={[innerStyle, { transform: [{ scale }] }]}>
+        {children}
+      </Animated.View>
+    </Pressable>
+  );
+};
+
+// Fades and slides its content in when it first appears.
+const FadeIn = ({ delay = 0, from = 10, animate = true, style, children }) => {
+  const progress = useRef(new Animated.Value(animate ? 0 : 1)).current;
+  useEffect(() => {
+    if (!animate) return;
+    Animated.timing(progress, {
+      toValue: 1,
+      duration: 260,
+      delay,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start();
+  }, []);
+  return (
+    <Animated.View
+      style={[
+        style,
+        {
+          opacity: progress,
+          transform: [
+            {
+              translateY: progress.interpolate({
+                inputRange: [0, 1],
+                outputRange: [from, 0],
+              }),
+            },
+          ],
+        },
+      ]}
+    >
+      {children}
+    </Animated.View>
+  );
+};
+
+// A money amount that counts up from zero when it appears.
+const CountUp = ({ value, format, style, animate = true }) => {
+  const [shown, setShown] = useState(animate ? 0 : value);
+  useEffect(() => {
+    if (!animate) {
+      setShown(value);
+      return;
+    }
+    const progress = new Animated.Value(0);
+    const id = progress.addListener(({ value: current }) =>
+      setShown(Math.round(current * 100) / 100)
+    );
+    Animated.timing(progress, {
+      toValue: value,
+      duration: 700,
+      delay: 150,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: false,
+    }).start(() => setShown(value));
+    return () => {
+      progress.stopAnimation();
+      progress.removeListener(id);
+    };
+  }, [value, animate]);
+  return <AppText style={style}>{format(shown)}</AppText>;
+};
+
+// Springs its content in from a smaller size.
+const PopIn = ({ animate = true, children }) => {
+  const scale = useRef(new Animated.Value(animate ? 0.5 : 1)).current;
+  useEffect(() => {
+    if (!animate) return;
+    Animated.spring(scale, {
+      toValue: 1,
+      friction: 5,
+      tension: 90,
+      useNativeDriver: true,
+    }).start();
+  }, []);
+  return (
+    <Animated.View style={{ transform: [{ scale }] }}>{children}</Animated.View>
+  );
+};
+
+const GradientButton = ({ title, icon, onPress, style, small, disabled }) => (
+  <PressScale onPress={onPress} style={style} disabled={disabled}>
     <LinearGradient
       colors={GRADIENT}
       start={{ x: 0, y: 0 }}
       end={{ x: 1, y: 0 }}
-      style={[styles.button, small && styles.buttonSmall]}
+      style={[styles.button, small && styles.buttonSmall, disabled && styles.disabled]}
     >
       {icon ? (
         <Feather
@@ -304,56 +534,102 @@ const GradientButton = ({ title, icon, onPress, style, small }) => (
         </AppText>
       ) : null}
     </LinearGradient>
-  </TouchableOpacity>
+  </PressScale>
 );
 
-const OutlineButton = ({ title, icon, onPress, style, small }) => (
-  <TouchableOpacity
-    onPress={onPress}
-    activeOpacity={0.7}
-    style={[styles.button, styles.outlineButton, small && styles.buttonSmall, style]}
-  >
-    {icon ? (
-      <Feather
-        name={icon}
-        size={small ? 16 : 18}
-        color={PURPLE}
-        style={title ? styles.buttonIcon : null}
-      />
-    ) : null}
-    {title ? (
-      <AppText
-        style={[
-          styles.buttonText,
-          styles.outlineButtonText,
-          small && styles.buttonTextSmall,
-        ]}
-        numberOfLines={1}
-      >
-        {title}
-      </AppText>
-    ) : null}
-  </TouchableOpacity>
-);
+const OutlineButton = ({ title, icon, onPress, style, small, danger }) => {
+  const color = danger ? DANGER : PURPLE;
+  return (
+    <PressScale
+      onPress={onPress}
+      style={style}
+      innerStyle={[
+        styles.button,
+        styles.outlineButton,
+        small && styles.buttonSmall,
+        danger && styles.dangerButton,
+      ]}
+    >
+      {icon ? (
+        <Feather
+          name={icon}
+          size={small ? 16 : 18}
+          color={color}
+          style={title ? styles.buttonIcon : null}
+        />
+      ) : null}
+      {title ? (
+        <AppText
+          style={[
+            styles.buttonText,
+            styles.outlineButtonText,
+            { color },
+            small && styles.buttonTextSmall,
+          ]}
+          numberOfLines={1}
+        >
+          {title}
+        </AppText>
+      ) : null}
+    </PressScale>
+  );
+};
 
 const ToolbarButton = ({ icon, label, onPress }) => (
   <TouchableOpacity onPress={onPress} style={styles.toolbarButton}>
-    <Feather name={icon} size={20} color={PURPLE} />
-    <AppText style={styles.toolbarButtonText} numberOfLines={1}>
+    <Feather name={icon} size={22} color={PURPLE} />
+    <AppText style={styles.toolbarButtonText} numberOfLines={2}>
       {label}
     </AppText>
   </TouchableOpacity>
 );
 
-const Avatar = ({ size = 32 }) => (
+// Each friend gets their own color (picked from their name, so it is the same
+// on every screen) and their initials.
+const AVATAR_GRADIENTS = [
+  ["#BD1865", "#88209B"],
+  ["#FF7043", "#E64A19"],
+  ["#26A69A", "#00796B"],
+  ["#42A5F5", "#3949AB"],
+  ["#AB47BC", "#6A1B9A"],
+  ["#66BB6A", "#2E7D32"],
+  ["#FFA726", "#EF6C00"],
+  ["#EC407A", "#AD1457"],
+  ["#5C6BC0", "#283593"],
+  ["#8D6E63", "#5D4037"],
+];
+const avatarGradient = (name = "") => {
+  let hash = 0;
+  for (const char of name.toLocaleLowerCase()) {
+    hash = (hash * 31 + char.codePointAt(0)) | 0;
+  }
+  return AVATAR_GRADIENTS[Math.abs(hash) % AVATAR_GRADIENTS.length];
+};
+const initials = (name = "") => {
+  const words = name.trim().split(/\s+/).filter(Boolean);
+  const first = (word) => Array.from(word)[0] ?? "";
+  if (words.length === 0) return "?";
+  const letters =
+    words.length > 1 ? first(words[0]) + first(words[words.length - 1]) : first(words[0]);
+  return letters.toLocaleUpperCase();
+};
+
+const Avatar = ({ name, size = 32 }) => (
   <LinearGradient
-    colors={GRADIENT}
+    colors={avatarGradient(name)}
+    start={{ x: 0, y: 0 }}
+    end={{ x: 1, y: 1 }}
     style={[
       styles.avatar,
       { width: size, height: size, borderRadius: size / 2 },
     ]}
   >
-    <MaterialIcons name="emoji-people" size={size * 0.6} color="white" />
+    <Text
+      allowFontScaling={false}
+      style={[styles.avatarText, { fontSize: size * (initials(name).length > 1 ? 0.36 : 0.44) }]}
+    >
+      {initials(name)}
+    </Text>
   </LinearGradient>
 );
 
@@ -371,55 +647,706 @@ const ErrorText = ({ message, style }) =>
     </Animated.View>
   ) : null;
 
-// "Buy me a coffee" tips under the results. Hidden until the store returns
-// the tip products, so it never shows a broken card.
-const TIP_ICONS = ["☕", "☕☕", "🍰"];
-// Android picks a paragraph's direction from its first letter, so a Hebrew
-// line that starts with "JUBA" would be laid out left to right. A leading
-// right-to-left mark keeps it RTL.
-const RTL_MARK = isRTL ? "‏" : "";
-// Some Play one-time products only carry the price on their purchase option.
-const tipPrice = (tip) =>
-  tip.displayPrice ||
-  tip.discountOffers?.find((offer) => offer.displayPrice)?.displayPrice ||
-  (tip.price != null ? `${tip.price} ${tip.currency ?? ""}`.trim() : "");
-const TipJarCard = ({ tips, onBuy, buying }) =>
-  tips.length ? (
-    <View style={styles.tipCard}>
-      <AppText style={styles.tipTitle}>
-        {RTL_MARK + i18n.t("tipTitle")}
-      </AppText>
-      <AppText style={styles.tipDescription}>
-        {RTL_MARK + i18n.t("tipDescription")}
-      </AppText>
-      <View style={styles.tipButtonsRow}>
-        {tips.map((tip, index) => (
-          <TouchableOpacity
-            key={tip.id}
-            onPress={() => onBuy(tip.id)}
-            disabled={buying}
-            activeOpacity={0.7}
-            style={[styles.tipButton, buying && styles.tipButtonDisabled]}
+
+const PRO_FEATURES = [
+  { icon: "slash", title: "proNoAdsTitle", desc: "proNoAdsDesc" },
+  { icon: "globe", title: "proCurrencyTitle", desc: "proCurrencyDesc" },
+  { icon: "file-text", title: "proPdfTitle", desc: "proPdfDesc" },
+  { icon: "users", title: "proSplitTitle", desc: "proSplitDesc" },
+  { icon: "heart", title: "proSupportTitle", desc: "proSupportDesc" },
+];
+
+// Picks the app's language. "system" follows the device's language.
+const LanguagePickerModal = ({ visible, selected, onSelect, onClose }) => {
+  const insets = useSafeAreaInsets();
+  const options = [
+    {
+      code: "system",
+      name: i18n.t("systemLanguage"),
+      detail: LANGUAGES.find((language) => language.code === deviceLanguage)?.name,
+    },
+    ...LANGUAGES,
+  ];
+  return (
+    <Modal
+      visible={visible}
+      transparent
+      animationType="slide"
+      statusBarTranslucent
+      navigationBarTranslucent
+      onRequestClose={onClose}
+    >
+      <View style={styles.sheetOverlay}>
+        <Pressable style={styles.flex} onPress={onClose} />
+        <View style={[styles.sheet, { paddingBottom: insets.bottom + 8 }]}>
+          <View style={styles.sheetHandle} />
+          <View style={styles.sheetHeader}>
+            <AppText style={styles.sheetTitle}>{i18n.t("languageTitle")}</AppText>
+            <TouchableOpacity onPress={onClose} hitSlop={10}>
+              <Feather name="x" size={24} color="#616161" />
+            </TouchableOpacity>
+          </View>
+          <ScrollView style={styles.currencyList}>
+            {options.map((option) => {
+              const active = option.code === selected;
+              return (
+                <TouchableOpacity
+                  key={option.code}
+                  onPress={() => onSelect(option.code)}
+                  activeOpacity={0.6}
+                  style={[styles.currencyRow, active && styles.currencyRowActive]}
+                >
+                  <Feather
+                    name={option.code === "system" ? "smartphone" : "globe"}
+                    size={20}
+                    color={active ? PURPLE : "#9E9E9E"}
+                    style={styles.languageIcon}
+                  />
+                  <View style={styles.flex}>
+                    <Text allowFontScaling={false} style={styles.languageName}>
+                      {option.name}
+                    </Text>
+                    {option.detail ? (
+                      <Text allowFontScaling={false} style={styles.currencyCode}>
+                        {option.detail}
+                      </Text>
+                    ) : null}
+                  </View>
+                  {active ? (
+                    <Feather name="check-circle" size={20} color={PURPLE} />
+                  ) : null}
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
+        </View>
+      </View>
+    </Modal>
+  );
+};
+
+// The opening animation. It starts exactly like the native splash screen
+// (the logo on white), then the logo bounces, a purple circle opens out from
+// it, the letters of JUBA drop in, and it all fades to reveal the app.
+const INTRO_LETTERS = ["J", "U", "B", "A"];
+const LaunchIntro = ({ onDone }) => {
+  const logo = useRef(new Animated.Value(0)).current;
+  const circle = useRef(new Animated.Value(0)).current;
+  const letters = useRef(INTRO_LETTERS.map(() => new Animated.Value(0))).current;
+  const fade = useRef(new Animated.Value(1)).current;
+  useEffect(() => {
+    let animation = null;
+    let cancelled = false;
+    AccessibilityInfo.isReduceMotionEnabled()
+      .catch(() => false)
+      .then((reduceMotion) => {
+        if (cancelled) return;
+        if (reduceMotion) {
+          animation = Animated.timing(fade, {
+            toValue: 0,
+            duration: 200,
+            useNativeDriver: true,
+          });
+        } else {
+          animation = Animated.sequence([
+            Animated.parallel([
+              Animated.spring(logo, {
+                toValue: 1,
+                friction: 4,
+                tension: 70,
+                useNativeDriver: true,
+              }),
+              Animated.timing(circle, {
+                toValue: 1,
+                duration: 480,
+                delay: 180,
+                easing: Easing.out(Easing.cubic),
+                useNativeDriver: true,
+              }),
+              Animated.stagger(
+                70,
+                letters.map((letter) =>
+                  Animated.spring(letter, {
+                    toValue: 1,
+                    friction: 5,
+                    tension: 90,
+                    delay: 300,
+                    useNativeDriver: true,
+                  })
+                )
+              ),
+            ]),
+            Animated.timing(fade, {
+              toValue: 0,
+              duration: 280,
+              easing: Easing.in(Easing.quad),
+              useNativeDriver: true,
+            }),
+          ]);
+        }
+        animation.start(() => onDone());
+      });
+    return () => {
+      cancelled = true;
+      animation?.stop();
+    };
+  }, []);
+  const circleSize = longSide * 2.4;
+  return (
+    <Animated.View
+      pointerEvents="none"
+      style={[
+        styles.intro,
+        {
+          opacity: fade,
+          transform: [
+            {
+              scale: fade.interpolate({ inputRange: [0, 1], outputRange: [1.08, 1] }),
+            },
+          ],
+        },
+      ]}
+    >
+      <Animated.View
+        style={{
+          position: "absolute",
+          width: circleSize,
+          height: circleSize,
+          borderRadius: circleSize / 2,
+          overflow: "hidden",
+          transform: [{ scale: circle }],
+        }}
+      >
+        <LinearGradient
+          colors={GRADIENT}
+          start={{ x: 0.2, y: 0.2 }}
+          end={{ x: 0.8, y: 0.8 }}
+          style={styles.flex}
+        />
+      </Animated.View>
+      <Animated.View
+        style={[
+          styles.introLogo,
+          {
+            transform: [
+              {
+                scale: logo.interpolate({
+                  inputRange: [0, 0.5, 1],
+                  outputRange: [1, 1.3, 1],
+                }),
+              },
+              {
+                rotate: logo.interpolate({
+                  inputRange: [0, 0.5, 1],
+                  outputRange: ["0deg", "-12deg", "0deg"],
+                }),
+              },
+            ],
+          },
+        ]}
+      >
+        <Image
+          source={require("./assets/icon-apple.png")}
+          style={styles.introLogoImage}
+        />
+      </Animated.View>
+      <View style={styles.introLetters}>
+        {INTRO_LETTERS.map((char, index) => (
+          <Animated.Text
+            key={char}
+            allowFontScaling={false}
+            style={[
+              styles.introLetter,
+              {
+                opacity: letters[index],
+                transform: [
+                  {
+                    translateY: letters[index].interpolate({
+                      inputRange: [0, 1],
+                      outputRange: [-40, 0],
+                    }),
+                  },
+                  {
+                    scale: letters[index].interpolate({
+                      inputRange: [0, 1],
+                      outputRange: [0.4, 1],
+                    }),
+                  },
+                ],
+              },
+            ]}
           >
-            <AppText style={styles.tipButtonIcon}>{TIP_ICONS[index]}</AppText>
-            <AppText style={styles.tipButtonPrice} numberOfLines={1}>
-              {tipPrice(tip)}
-            </AppText>
-          </TouchableOpacity>
+            {char}
+          </Animated.Text>
         ))}
       </View>
+    </Animated.View>
+  );
+};
+
+// A small "PRO" tag next to features that need Pro.
+const ProBadge = () => (
+  <View style={styles.proBadge}>
+    <Feather name="lock" size={10} color="white" />
+    <AppText style={styles.proBadgeText}>PRO</AppText>
+  </View>
+);
+
+// Invites free users to Pro under the results. Hidden until the store returns
+// the product, so it never offers something that can't be bought.
+const ProCard = ({ price, onPress }) => (
+  <FadeIn delay={600} style={styles.proPromo}>
+    <View style={styles.proPromoIcon}>
+      <Feather name="star" size={20} color="white" />
     </View>
-  ) : null;
+    <View style={styles.flex}>
+      <AppText style={styles.proPromoTitle}>
+        {RTL_MARK + i18n.t("proCardTitle")}
+      </AppText>
+      <AppText style={styles.proPromoDesc}>
+        {RTL_MARK + i18n.t("proCardDesc", { price })}
+      </AppText>
+    </View>
+    <GradientButton small title={i18n.t("proCardButton")} onPress={onPress} />
+  </FadeIn>
+);
+
+const ProModal = ({
+  visible,
+  isPro,
+  price,
+  buying,
+  onBuy,
+  onRestore,
+  canWatchAd,
+  onWatchAd,
+  onClose,
+}) => (
+  <Modal
+    visible={visible}
+    transparent
+    animationType="slide"
+    statusBarTranslucent
+    navigationBarTranslucent
+    onRequestClose={onClose}
+  >
+    <View style={styles.modalOverlay}>
+      {visible ? (
+        <View style={styles.proSheet}>
+          <LinearGradient
+            colors={GRADIENT}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 1 }}
+            style={styles.proHeader}
+          >
+            <TouchableOpacity
+              onPress={onClose}
+              hitSlop={12}
+              style={styles.proClose}
+            >
+              <Feather name="x" size={24} color="white" />
+            </TouchableOpacity>
+            <PopIn>
+              <View style={styles.proStar}>
+                <Feather name="star" size={30} color={PURPLE} />
+              </View>
+            </PopIn>
+            <AppText style={styles.proTitle}>{i18n.t("proTitle")}</AppText>
+            <AppText style={styles.proSubtitle}>
+              {i18n.t(isPro ? "proActiveDesc" : "proSubtitle")}
+            </AppText>
+          </LinearGradient>
+          <ScrollView contentContainerStyle={styles.proBody}>
+            {PRO_FEATURES.map((feature, index) => (
+              <FadeIn
+                key={feature.icon}
+                delay={120 + index * 70}
+                style={styles.proFeature}
+              >
+                <View style={styles.proFeatureIcon}>
+                  <Feather name={feature.icon} size={20} color={PURPLE} />
+                </View>
+                <View style={styles.flex}>
+                  <AppText style={styles.proFeatureTitle}>
+                    {i18n.t(feature.title)}
+                  </AppText>
+                  <AppText style={styles.mutedText}>
+                    {i18n.t(feature.desc)}
+                  </AppText>
+                </View>
+                {isPro ? (
+                  <Feather name="check-circle" size={20} color="#2E7D32" />
+                ) : null}
+              </FadeIn>
+            ))}
+            {isPro ? (
+              <View style={styles.proActiveBox}>
+                <AppText style={styles.proActiveText}>
+                  {i18n.t("proActive")}
+                </AppText>
+              </View>
+            ) : (
+              <>
+                <GradientButton
+                  icon="star"
+                  title={
+                    price
+                      ? i18n.t("proBuyButton", { price })
+                      : i18n.t("proTitle")
+                  }
+                  onPress={onBuy}
+                  disabled={!price || buying}
+                  style={styles.fullWidthButton}
+                />
+                {price ? null : (
+                  <AppText style={styles.proUnavailable}>
+                    {i18n.t("proUnavailable")}
+                  </AppText>
+                )}
+                {canWatchAd ? (
+                  <OutlineButton
+                    small
+                    icon="play-circle"
+                    title={i18n.t("proWatchAd")}
+                    onPress={onWatchAd}
+                    style={styles.fullWidthButton}
+                  />
+                ) : null}
+                <TouchableOpacity
+                  onPress={onRestore}
+                  hitSlop={8}
+                  style={styles.proRestore}
+                >
+                  <AppText style={styles.proRestoreText}>
+                    {i18n.t("proRestore")}
+                  </AppText>
+                </TouchableOpacity>
+              </>
+            )}
+          </ScrollView>
+        </View>
+      ) : null}
+    </View>
+  </Modal>
+);
+
+// Currency names come from components/currencies.js labels like
+// "🇮🇱 Israeli New Shekel (ILS)".
+const CURRENCY_ITEMS = Currencies.map((item) => {
+  const [flag, ...words] = item.label.split(" ");
+  return {
+    code: item.value,
+    symbol: item.symbol,
+    flag,
+    name: words.join(" ").replace(/\s*\([A-Z]{3}\)$/, ""),
+  };
+});
+const currencyItem = (code) => CURRENCY_ITEMS.find((item) => item.code === code);
+// Local names for common currencies, so searching "שקל" or "dólar" works.
+const CURRENCY_ALIASES = {
+  ILS: "שקל ש\"ח shekel",
+  USD: "דולר dollar dólar dollaro доллар",
+  EUR: "אירו יורו euro евро",
+  GBP: "פאונד לירה שטרלינג pound sterling livre",
+  JPY: "ין yen 円",
+  CHF: "פרנק franc franken",
+  CAD: "דולר קנדי",
+  AUD: "דולר אוסטרלי",
+  THB: "בהט baht",
+  TRY: "לירה טורקית lira",
+  INR: "רופי rupee रुपया",
+  RUB: "רובל рубль ruble",
+};
+const POPULAR_CURRENCIES = [
+  ...new Set([defaultCurrencyCode, "USD", "EUR", "GBP", "ILS", "JPY"]),
+].filter((code) => currencyItem(code));
+
+// A bottom sheet for picking a currency: quick picks for common currencies,
+// then a searchable list of all of them. Used for the list's currency and,
+// in Pro, for a single expense's currency.
+const CurrencyPickerModal = ({
+  visible,
+  title,
+  hint,
+  selected,
+  showAttribution,
+  onSelect,
+  onClose,
+}) => {
+  const insets = useSafeAreaInsets();
+  const [query, setQuery] = useState("");
+  const items = useMemo(() => {
+    const search = query.trim().toLocaleLowerCase();
+    if (!search) return CURRENCY_ITEMS;
+    return CURRENCY_ITEMS.filter((item) =>
+      `${item.code} ${item.name} ${item.symbol} ${CURRENCY_ALIASES[item.code] ?? ""}`
+        .toLocaleLowerCase()
+        .includes(search)
+    );
+  }, [query]);
+  const close = () => {
+    setQuery("");
+    onClose();
+  };
+  const pick = (code) => {
+    Haptics.selectionAsync().catch(() => {});
+    setQuery("");
+    onSelect(code);
+  };
+  return (
+    <Modal
+      visible={visible}
+      transparent
+      animationType="slide"
+      statusBarTranslucent
+      navigationBarTranslucent
+      onRequestClose={close}
+    >
+      <KeyboardAvoidingView behavior="padding" style={styles.sheetOverlay}>
+        <Pressable style={styles.flex} onPress={close} />
+        <View style={[styles.sheet, { paddingBottom: insets.bottom + 8 }]}>
+          <View style={styles.sheetHandle} />
+          <View style={styles.sheetHeader}>
+            <AppText style={styles.sheetTitle}>{title}</AppText>
+            <TouchableOpacity onPress={close} hitSlop={10}>
+              <Feather name="x" size={24} color="#616161" />
+            </TouchableOpacity>
+          </View>
+          {hint ? <AppText style={styles.sheetHint}>{hint}</AppText> : null}
+          <View style={styles.searchBox}>
+            <Feather name="search" size={18} color="#9E9E9E" />
+            <TextInput
+              value={query}
+              onChangeText={setQuery}
+              placeholder={i18n.t("searchCurrency")}
+              placeholderTextColor="#9E9E9E"
+              allowFontScaling={false}
+              maxLength={25}
+              autoCorrect={false}
+              style={[styles.searchInput, isRTL ? styles.inputRTL : null]}
+            />
+            {query ? (
+              <TouchableOpacity onPress={() => setQuery("")} hitSlop={10}>
+                <Feather name="x-circle" size={18} color="#9E9E9E" />
+              </TouchableOpacity>
+            ) : null}
+          </View>
+          <FlatList
+            data={items}
+            keyExtractor={(item) => item.code}
+            keyboardShouldPersistTaps="handled"
+            style={styles.currencyList}
+            ListHeaderComponent={
+              query ? null : (
+                <>
+                  <AppText style={styles.sheetSection}>
+                    {i18n.t("popularCurrencies")}
+                  </AppText>
+                  <View style={styles.popularGrid}>
+                    {POPULAR_CURRENCIES.map((code) => {
+                      const item = currencyItem(code);
+                      const active = code === selected;
+                      return (
+                        <PressScale
+                          key={code}
+                          onPress={() => pick(code)}
+                          style={styles.popularCell}
+                          innerStyle={[
+                            styles.popularChip,
+                            active && styles.popularChipActive,
+                          ]}
+                        >
+                          <Text allowFontScaling={false} style={styles.popularFlag}>
+                            {item.flag}
+                          </Text>
+                          <AppText
+                            style={[styles.popularCode, active && styles.popularCodeActive]}
+                          >
+                            {code}
+                          </AppText>
+                          <AppText style={styles.popularSymbol}>{item.symbol}</AppText>
+                        </PressScale>
+                      );
+                    })}
+                  </View>
+                  <AppText style={styles.sheetSection}>
+                    {i18n.t("allCurrencies")}
+                  </AppText>
+                </>
+              )
+            }
+            ListEmptyComponent={
+              <AppText style={styles.emptyText}>{i18n.t("noCurrencyFound")}</AppText>
+            }
+            renderItem={({ item }) => {
+              const active = item.code === selected;
+              return (
+                <TouchableOpacity
+                  onPress={() => pick(item.code)}
+                  activeOpacity={0.6}
+                  style={[styles.currencyRow, active && styles.currencyRowActive]}
+                >
+                  <Text allowFontScaling={false} style={styles.currencyFlag}>
+                    {item.flag}
+                  </Text>
+                  <View style={styles.flex}>
+                    <AppText style={styles.currencyName} numberOfLines={1}>
+                      {item.name}
+                    </AppText>
+                    <AppText style={styles.currencyCode}>{item.code}</AppText>
+                  </View>
+                  <AppText style={styles.currencySymbol}>{item.symbol}</AppText>
+                  {active ? (
+                    <Feather
+                      name="check-circle"
+                      size={20}
+                      color={PURPLE}
+                      style={styles.currencyCheck}
+                    />
+                  ) : null}
+                </TouchableOpacity>
+              );
+            }}
+          />
+          {showAttribution ? (
+            <TouchableOpacity
+              onPress={() =>
+                Linking.openURL("https://www.exchangerate-api.com").catch(() => {})
+              }
+            >
+              <AppText style={styles.ratesAttribution}>
+                {i18n.t("ratesAttribution")}
+              </AppText>
+            </TouchableOpacity>
+          ) : null}
+        </View>
+      </KeyboardAvoidingView>
+    </Modal>
+  );
+};
 
 const ToastView = ({ toast, bottom }) =>
   toast.message ? (
     <Animated.View
-      pointerEvents="none"
-      style={[styles.toast, { opacity: toast.opacity, bottom }]}
+      pointerEvents={toast.action ? "box-none" : "none"}
+      style={[
+        styles.toast,
+        toast.action && styles.toastWithAction,
+        {
+          opacity: toast.opacity,
+          transform: [{ translateY: toast.translateY }],
+          bottom,
+        },
+      ]}
     >
       <AppText style={styles.toastText}>{toast.message}</AppText>
+      {toast.action ? (
+        <TouchableOpacity
+          onPress={() => {
+            toast.hide();
+            toast.action.onPress();
+          }}
+          hitSlop={10}
+          style={styles.toastAction}
+        >
+          <AppText style={styles.toastActionText}>{toast.action.label}</AppText>
+        </TouchableOpacity>
+      ) : null}
     </Animated.View>
   ) : null;
+
+// The line between two steps fills with color when the step is reached.
+const StepLine = ({ filled }) => {
+  const progress = useRef(new Animated.Value(filled ? 1 : 0)).current;
+  useEffect(() => {
+    Animated.timing(progress, {
+      toValue: filled ? 1 : 0,
+      duration: 350,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: false,
+    }).start();
+  }, [filled]);
+  return (
+    <View style={styles.stepLine}>
+      <Animated.View
+        style={[
+          styles.stepLineFill,
+          {
+            width: progress.interpolate({
+              inputRange: [0, 1],
+              outputRange: ["0%", "100%"],
+            }),
+          },
+        ]}
+      />
+    </View>
+  );
+};
+
+// The active step's circle pops in when it becomes active.
+const StepCircle = ({ active, done, number }) => {
+  const scale = useRef(new Animated.Value(1)).current;
+  useEffect(() => {
+    if (!active) return;
+    scale.setValue(0.6);
+    Animated.spring(scale, {
+      toValue: 1,
+      friction: 4,
+      tension: 120,
+      useNativeDriver: true,
+    }).start();
+  }, [active]);
+  if (!active && !done) {
+    return (
+      <View style={[styles.stepCircle, styles.stepCircleInactive]}>
+        <AppText style={styles.stepNumber}>{number}</AppText>
+      </View>
+    );
+  }
+  return (
+    <Animated.View style={{ transform: [{ scale }] }}>
+      <LinearGradient colors={GRADIENT} style={styles.stepCircle}>
+        {done ? (
+          <Feather name="check" size={16} color="white" />
+        ) : (
+          <AppText style={styles.stepNumberActive}>{number}</AppText>
+        )}
+      </LinearGradient>
+    </Animated.View>
+  );
+};
+
+// Slides a wizard step in from the side it comes from.
+const StepTransition = ({ direction, children }) => {
+  const progress = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    Animated.timing(progress, {
+      toValue: 1,
+      duration: 280,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start();
+  }, []);
+  // Forward comes from the end side: the right in LTR, the left in RTL.
+  const offset = direction * (isRTL ? -40 : 40);
+  return (
+    <Animated.View
+      style={{
+        opacity: progress,
+        transform: [
+          {
+            translateX: progress.interpolate({
+              inputRange: [0, 1],
+              outputRange: [offset, 0],
+            }),
+          },
+        ],
+      }}
+    >
+      {children}
+    </Animated.View>
+  );
+};
 
 const StepIndicator = ({ currentStep, onStepPress }) => {
   const steps = [
@@ -434,34 +1361,13 @@ const StepIndicator = ({ currentStep, onStepPress }) => {
         const done = step.number < currentStep;
         return (
           <React.Fragment key={step.number}>
-            {index > 0 ? (
-              <View
-                style={[
-                  styles.stepLine,
-                  (active || done) && styles.stepLineActive,
-                ]}
-              />
-            ) : null}
+            {index > 0 ? <StepLine filled={active || done} /> : null}
             <TouchableOpacity
               disabled={!done}
               onPress={() => onStepPress(step.number)}
               style={styles.stepItem}
             >
-              {active || done ? (
-                <LinearGradient colors={GRADIENT} style={styles.stepCircle}>
-                  {done ? (
-                    <Feather name="check" size={16} color="white" />
-                  ) : (
-                    <AppText style={styles.stepNumberActive}>
-                      {step.number}
-                    </AppText>
-                  )}
-                </LinearGradient>
-              ) : (
-                <View style={[styles.stepCircle, styles.stepCircleInactive]}>
-                  <AppText style={styles.stepNumber}>{step.number}</AppText>
-                </View>
-              )}
+              <StepCircle active={active} done={done} number={step.number} />
               <AppText
                 style={[styles.stepLabel, active && styles.stepLabelActive]}
                 numberOfLines={1}
@@ -559,14 +1465,20 @@ const SplitChips = ({ friends, selectedIds, onToggle }) => (
   </View>
 );
 
-const SplitEditorModal = ({
+// Edits an expense: its payer, amount, description and who shares it.
+const ExpenseEditorModal = ({
   edit,
+  isPro,
+  onLockedSplit,
   friends,
+  currencySymbol,
+  onChange,
   onToggle,
   onSelectAll,
   error,
   shakeStyle,
   onSave,
+  onDelete,
   onClose,
 }) => (
   <Modal
@@ -577,27 +1489,90 @@ const SplitEditorModal = ({
     navigationBarTranslucent
     onRequestClose={onClose}
   >
-    <View style={styles.modalOverlay}>
+    <KeyboardAvoidingView behavior="padding" style={styles.modalOverlay}>
       {edit ? (
-        <View style={styles.dialogCard}>
-          <AppText style={styles.dialogTitle}>
-            {i18n.t("editSplitTitle")}
-          </AppText>
-          <AppText style={styles.cardDescription}>{edit.label}</AppText>
-          <Animated.View style={[styles.splitEditorChips, shakeStyle]}>
-            <SplitChips
-              friends={friends}
-              selectedIds={edit.ids}
-              onToggle={onToggle}
-            />
-          </Animated.View>
-          <OutlineButton
-            small
-            icon="check-square"
-            title={i18n.t("selectAll")}
-            onPress={onSelectAll}
-          />
-          <ErrorText message={error} />
+        <View style={[styles.dialogCard, styles.editorCard]}>
+          <ScrollView keyboardShouldPersistTaps="handled">
+            <AppText style={styles.dialogTitle}>
+              {i18n.t("editExpenseTitle")}
+            </AppText>
+            <AppText style={styles.fieldLabel}>{i18n.t("whoPaid")}</AppText>
+            <View style={styles.chipsRow}>
+              {friends.map((friend) => {
+                const selected = friend.id === edit.payerId;
+                return (
+                  <TouchableOpacity
+                    key={friend.id}
+                    onPress={() => onChange({ payerId: friend.id })}
+                    style={[
+                      styles.chip,
+                      selected ? styles.splitChipSelected : styles.chipUnselected,
+                    ]}
+                  >
+                    <AppText style={styles.chipText} numberOfLines={1}>
+                      {friend.name}
+                    </AppText>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+            <Animated.View style={[styles.inputRow, shakeStyle]}>
+              <AppInput
+                value={edit.amount}
+                onChangeText={(amount) => onChange({ amount })}
+                placeholder={`${i18n.t("expenseAmountPlaceholder")} (${currencySymbol})`}
+                keyboardType="decimal-pad"
+                maxLength={12}
+                style={[styles.amountInput, isRTL ? styles.inputRTL : null]}
+              />
+            </Animated.View>
+            <View style={styles.inputRow}>
+              <AppInput
+                value={edit.description}
+                onChangeText={(description) => onChange({ description })}
+                placeholder={i18n.t("expenseDescriptionPlaceholder")}
+                maxLength={40}
+                returnKeyType="done"
+                style={[styles.inputBelow, isRTL ? styles.inputRTL : null]}
+              />
+            </View>
+            <View style={[styles.editorSectionHeader, styles.editorSectionLabel]}>
+              <AppText style={[styles.fieldLabel, styles.flexShrink]}>
+                {i18n.t("editSplitTitle")}
+              </AppText>
+              {isPro ? null : (
+                <TouchableOpacity onPress={onLockedSplit} hitSlop={8}>
+                  <ProBadge />
+                </TouchableOpacity>
+              )}
+            </View>
+            {/* Free users see how an expense is shared but need Pro to change it. */}
+            <View pointerEvents={isPro ? "auto" : "none"} style={!isPro && styles.lockedChips}>
+              <SplitChips
+                friends={friends}
+                selectedIds={edit.ids}
+                onToggle={onToggle}
+              />
+            </View>
+            <View style={styles.selectionButtonsRow}>
+              <OutlineButton
+                small
+                icon={isPro ? "check-square" : "lock"}
+                title={i18n.t("selectAll")}
+                onPress={isPro ? onSelectAll : onLockedSplit}
+                style={styles.flexButton}
+              />
+              <OutlineButton
+                small
+                icon="trash-2"
+                title={i18n.t("deleteButton")}
+                onPress={onDelete}
+                danger
+                style={styles.flexButton}
+              />
+            </View>
+            <ErrorText message={error} />
+          </ScrollView>
           <View style={styles.dialogButtonsRow}>
             <OutlineButton
               title={i18n.t("cancelButton")}
@@ -613,14 +1588,21 @@ const SplitEditorModal = ({
           </View>
         </View>
       ) : null}
-    </View>
+    </KeyboardAvoidingView>
   </Modal>
 );
 
 // The results body. Rendered in the scrollable results window and again in an
 // off-screen full-height copy that is captured for sharing, because content
 // scrolled out of view is not drawn and would come out blank in the image.
-const ResultsContent = ({ friends, selectedIds, results, formatMoney }) => {
+const ResultsContent = ({
+  friends,
+  selectedIds,
+  results,
+  formatMoney,
+  listName,
+  animate = false,
+}) => {
   // With uneven shares, show the amount per share and each person's part.
   const weighted = friends.some(
     (friend) => selectedIds.includes(friend.id) && getShares(friend) !== 1
@@ -630,31 +1612,42 @@ const ResultsContent = ({ friends, selectedIds, results, formatMoney }) => {
   const showParts = weighted || results.customSplits;
   return (
     <>
-      <Image
-        source={require("./assets/juba-spend.png")}
-        style={styles.resultsImage}
-        resizeMode="contain"
-      />
+      <PopIn animate={animate}>
+        <Image
+          source={require("./assets/juba-spend.png")}
+          style={styles.resultsImage}
+          resizeMode="contain"
+        />
+      </PopIn>
       <AppText style={styles.resultsTitle}>
         {i18n.t("resultsTitle")}
+      </AppText>
+      <AppText style={styles.resultsSubtitle} numberOfLines={1}>
+        {[listName, new Date().toLocaleDateString()].filter(Boolean).join(" · ")}
       </AppText>
       <View style={styles.statsRow}>
         <View style={[styles.statBox, styles.statBoxTotal]}>
           <AppText style={styles.statLabel}>
             {i18n.t("totalExpenses")}
           </AppText>
-          <AppText style={styles.statValue}>
-            {formatMoney(results.total)}
-          </AppText>
+          <CountUp
+            value={results.total}
+            format={formatMoney}
+            animate={animate}
+            style={styles.statValue}
+          />
         </View>
         {results.customSplits ? null : (
           <View style={[styles.statBox, styles.statBoxPerFriend]}>
             <AppText style={styles.statLabel}>
               {i18n.t(weighted ? "perShare" : "perFriend")}
             </AppText>
-            <AppText style={styles.statValue}>
-              {formatMoney(results.perShare)}
-            </AppText>
+            <CountUp
+              value={results.perShare}
+              format={formatMoney}
+              animate={animate}
+              style={styles.statValue}
+            />
           </View>
         )}
       </View>
@@ -672,11 +1665,9 @@ const ResultsContent = ({ friends, selectedIds, results, formatMoney }) => {
               !selected && styles.breakdownRowMuted,
             ]}
           >
-            <FontAwesome
-              name="user-circle"
-              size={18}
-              color={selected ? PURPLE : "#9E9E9E"}
-            />
+            <View style={!selected && styles.mutedAvatar}>
+              <Avatar name={friend.name} size={24} />
+            </View>
             <View style={styles.breakdownName}>
               <AppText
                 style={!selected ? styles.mutedText : null}
@@ -714,9 +1705,15 @@ const ResultsContent = ({ friends, selectedIds, results, formatMoney }) => {
         </AppText>
       ) : (
         results.transfers.map((transfer, index) => (
-          <View key={index} style={styles.transferRow}>
+          <FadeIn
+            key={index}
+            animate={animate}
+            delay={350 + index * 90}
+            from={16}
+            style={styles.transferRow}
+          >
             <View style={styles.transferPerson}>
-              <FontAwesome name="user-circle" size={20} color={PURPLE} />
+              <Avatar name={transfer.from} size={30} />
               <AppText style={styles.transferName} numberOfLines={2}>
                 {transfer.from}
               </AppText>
@@ -732,7 +1729,7 @@ const ResultsContent = ({ friends, selectedIds, results, formatMoney }) => {
               />
             </View>
             <View style={styles.transferPerson}>
-              <FontAwesome name="user-circle" size={20} color={PURPLE} />
+              <Avatar name={transfer.to} size={30} />
               <AppText style={styles.transferName} numberOfLines={2}>
                 {transfer.to}
               </AppText>
@@ -740,7 +1737,7 @@ const ResultsContent = ({ friends, selectedIds, results, formatMoney }) => {
             <AppText style={styles.transferAmount} numberOfLines={1}>
               {formatMoney(transfer.amount)}
             </AppText>
-          </View>
+          </FadeIn>
         ))
       )}
     </>
@@ -772,6 +1769,7 @@ const ShareFooter = () => (
 
 function Main() {
   const insets = useSafeAreaInsets();
+  const { height: screenHeight } = useWindowDimensions();
   const [fontsLoaded, fontError] = useFonts({
     Varela: require("./assets/fonts/Varela.ttf"),
   });
@@ -779,6 +1777,12 @@ function Main() {
   const [trackingPermissionProcessEnd, setTrackingPermissionProcessEnd] =
     useState(false);
   const [showDescription, setShowDescription] = useState(false);
+  const [launchIntroDone, setLaunchIntroDone] = useState(false);
+  const [languageLoaded, setLanguageLoaded] = useState(false);
+  // "system" or the code of the language picked in the app.
+  const [appLanguage, setAppLanguage] = useState("system");
+  const [languageOpen, setLanguageOpen] = useState(false);
+  const descriptionScrollRef = useRef(null);
   const [, setTranslationsVersion] = useState(0);
 
   // The current expense list.
@@ -787,6 +1791,8 @@ function Main() {
   const [currencyCode, setCurrencyCode] = useState(defaultCurrencyCode);
   const [currentListName, setCurrentListName] = useState("");
   const [currentStep, setCurrentStep] = useState(1);
+  // 1 when moving forward through the wizard, -1 when going back.
+  const stepDirectionRef = useRef(1);
 
   // Wizard inputs.
   const [friendName, setFriendName] = useState("");
@@ -798,9 +1804,12 @@ function Main() {
   // Advanced: while open, new expenses are shared only by splitIds.
   const [splitOpen, setSplitOpen] = useState(false);
   const [splitIds, setSplitIds] = useState([]);
-  // The expense whose sharing friends are being edited.
-  const [splitEdit, setSplitEdit] = useState(null);
-  const [splitEditError, setSplitEditError] = useState("");
+  // The expense being edited in the expense editor.
+  const [expenseEdit, setExpenseEdit] = useState(null);
+  const [expenseEditError, setExpenseEditError] = useState("");
+  // Set once the saved draft (if any) has been restored.
+  const [draftLoaded, setDraftLoaded] = useState(false);
+  const draftRestoredRef = useRef(false);
   const [stepError, setStepError] = useState("");
   const descriptionInput = useRef(null);
 
@@ -816,27 +1825,72 @@ function Main() {
   // Set when the results were shared, to ask for a review on closing them.
   const sharedResultsRef = useRef(false);
 
+  // Pro: which screen opened the Pro sheet (null while it's closed).
+  const [proReason, setProReason] = useState(null);
+  // Pro: the currency of the next expense (null means the list's currency).
+  const [expenseCurrency, setExpenseCurrency] = useState(null);
+  const [currencyPickerOpen, setCurrencyPickerOpen] = useState(false);
+  const addingExpenseRef = useRef(false);
+  const exportingRef = useRef(false);
+
+  // Rewarded video that unlocks one PDF export for free users. Its ad unit
+  // comes from version.json, so it can be set without a new release.
+  const rewardedRef = useRef(null);
+  const rewardEarnedRef = useRef(false);
+  const exportPdfRef = useRef(null);
+  const [rewardedLoaded, setRewardedLoaded] = useState(false);
+  const [rewardedUnitId, setRewardedUnitId] = useState(
+    __DEV__ ? TestIds.REWARDED : null
+  );
+
   // Ads. adsDisabled is set per device from the admin panel.
   const interstitialRef = useRef(null);
   const [interstitialLoaded, setInterstitialLoaded] = useState(false);
   const awaitingAdRef = useRef(false);
+  const lastInterstitialAtRef = useRef(0);
+  // Assumed done until storage says otherwise, so a read error never skips ads.
+  const firstCalcDoneRef = useRef(true);
   const [adsDisabled, setAdsDisabled] = useState(false);
+  // Pro set from the admin panel: "grant", "revoke" or null (the purchase).
+  const [proOverride, setProOverride] = useState(null);
+  const [proOverrideLoaded, setProOverrideLoaded] = useState(false);
   const [deviceId, setDeviceId] = useState("");
+  // Google's consent form (UMP) for the EEA, UK and Switzerland. Elsewhere
+  // canRequestAds is true without asking.
+  const [canRequestAds, setCanRequestAds] = useState(false);
+  const [privacyOptionsRequired, setPrivacyOptionsRequired] = useState(false);
 
   const [friendShakeStyle, shakeFriend] = useShake();
   const [expenseShakeStyle, shakeExpense] = useShake();
   const [stepShakeStyle, shakeStep] = useShake();
   const [saveShakeStyle, shakeSave] = useShake();
-  const [splitEditShakeStyle, shakeSplitEdit] = useShake();
+  const [expenseEditShakeStyle, shakeExpenseEdit] = useShake();
   const toast = useToast();
-  const { tips, buyTip, buying } = useTipJar({
-    onThanks: () => {
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      toast.show(i18n.t("tipThanks"));
+  const {
+    isPro: purchasedPro,
+    proReady,
+    proPrice,
+    buyPro,
+    restorePro,
+    buying,
+  } = usePro({
+    onUnlocked: () => {
+      track("pro_purchased");
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(
+        () => {}
+      );
+      toast.show(i18n.t("proUnlocked"));
     },
-    onPending: () => toast.show(i18n.t("tipPending")),
-    onError: () => toast.show(i18n.t("tipError")),
+    onPending: () => toast.show(i18n.t("proPending")),
+    onError: (error) => {
+      track("pro_purchase_failed", { code: String(error?.code ?? "").slice(0, 40) });
+      toast.show(i18n.t("tipError"));
+    },
   });
+  // The admin panel can give Pro for free or hide a purchase (for testing).
+  const isPro =
+    proOverride === "grant" || (proOverride !== "revoke" && purchasedPro);
+  const adsOff = adsDisabled || isPro;
 
   const currencySymbol = findCurrency(currencyCode)?.symbol ?? currencyCode;
   const formatMoney = (amount) => `${currencySymbol}${formatAmount(amount)}`;
@@ -844,7 +1898,59 @@ function Main() {
     () => calculateSplit(friends, selectedIds),
     [friends, selectedIds]
   );
-  const appReady = (fontsLoaded || !!fontError) && trackingPermissionProcessEnd;
+  const appReady =
+    (fontsLoaded || !!fontError) &&
+    trackingPermissionProcessEnd &&
+    draftLoaded &&
+    proReady &&
+    proOverrideLoaded &&
+    languageLoaded;
+
+  // Restores the list from the last session, so closing the app (or Android
+  // killing it in the background) never loses the expenses entered so far.
+  useEffect(() => {
+    startAnalytics();
+    loadDraft().then((draft) => {
+      track("app_open", draft ? { restored_list: true } : undefined);
+      if (draft) {
+        draftRestoredRef.current = true;
+        const friendIds = draft.friends.map((friend) => friend.id);
+        setFriends(draft.friends);
+        setSelectedIds(
+          (Array.isArray(draft.selectedIds) ? draft.selectedIds : []).filter(
+            (id) => friendIds.includes(id)
+          )
+        );
+        if (findCurrency(draft.currency)) setCurrencyCode(draft.currency);
+        if (typeof draft.listName === "string") setCurrentListName(draft.listName);
+        if ([1, 2, 3].includes(draft.step)) setCurrentStep(draft.step);
+      }
+      setDraftLoaded(true);
+    });
+  }, []);
+
+  useEffect(() => {
+    AsyncStorage.getItem(FIRST_CALC_DONE_KEY)
+      .then((done) => {
+        firstCalcDoneRef.current = !!done;
+      })
+      .catch(() => {});
+  }, []);
+
+  // Saves the draft shortly after every change.
+  useEffect(() => {
+    if (!draftLoaded) return;
+    const timer = setTimeout(() => {
+      writeDraft({
+        friends,
+        selectedIds,
+        currency: currencyCode,
+        listName: currentListName,
+        step: currentStep,
+      });
+    }, 400);
+    return () => clearTimeout(timer);
+  }, [draftLoaded, friends, selectedIds, currencyCode, currentListName, currentStep]);
 
   useEffect(() => {
     const fetchTranslations = async () => {
@@ -870,6 +1976,15 @@ function Main() {
           "https://itamarn01.github.io/Juba-backend/components/version.json",
           { timeout: 10000 }
         );
+        const rewardedUnit = response.data?.rewardedAdUnitAndroid;
+        if (
+          !__DEV__ &&
+          isAndroid &&
+          typeof rewardedUnit === "string" &&
+          rewardedUnit.startsWith("ca-app-pub-")
+        ) {
+          setRewardedUnitId(rewardedUnit);
+        }
         const latestVersion =
           Platform.OS === "ios"
             ? response.data.iosUpdatedVersion
@@ -878,14 +1993,14 @@ function Main() {
         const updateStatus = getUpdateStatus(currentVersion, latestVersion);
         if (updateStatus === "mustUpdate") {
           showUpdateAlert(
-            "Update Required",
-            "A new version of the app is available. Please update to continue using the app.",
+            i18n.t("updateRequiredTitle"),
+            i18n.t("updateRequiredMessage"),
             true
           );
         } else if (updateStatus === "recommendToUpdate") {
           showUpdateAlert(
-            "Update Recommended",
-            "A new version of the app is available. We recommend updating to the latest version.",
+            i18n.t("updateRecommendedTitle"),
+            i18n.t("updateRecommendedMessage"),
             false
           );
         }
@@ -904,10 +2019,17 @@ function Main() {
   useEffect(() => {
     let cancelled = false;
     const sync = async (launch = false) => {
-      const disabled = await registerDevice({ launch });
-      if (!cancelled && disabled !== null) setAdsDisabled(disabled);
+      const status = await registerDevice({ launch });
+      if (cancelled || !status) return;
+      setAdsDisabled(status.adsDisabled);
+      setProOverride(status.proOverride);
     };
 
+    getCachedProOverride()
+      .then((override) => {
+        if (!cancelled && override) setProOverride(override);
+      })
+      .finally(() => !cancelled && setProOverrideLoaded(true));
     getCachedAdsDisabled().then((disabled) => {
       if (!cancelled && disabled) setAdsDisabled(true);
     });
@@ -929,22 +2051,65 @@ function Main() {
     };
   }, []);
 
-  // Hebrew needs an RTL layout, which only applies after a reload.
+  // Applies the language picked in the app, if any, before the first screen.
   useEffect(() => {
-    if (I18nManager.isRTL === isRTL) return;
+    AsyncStorage.getItem(LANGUAGE_KEY)
+      .then((code) => {
+        if (code && supportsLanguage(code)) {
+          applyLanguage(code);
+          setAppLanguage(code);
+        }
+      })
+      .catch(() => {})
+      .finally(() => setLanguageLoaded(true));
+  }, []);
+
+  // Hebrew and Arabic need an RTL layout, which only applies after a reload.
+  useEffect(() => {
+    if (!languageLoaded) return;
+    if (Platform.OS === "web" || I18nManager.isRTL === isRTL) return;
     I18nManager.allowRTL(isRTL);
     I18nManager.forceRTL(isRTL);
-    if (__DEV__) {
-      DevSettings.reload();
-    } else {
-      Updates.reloadAsync().catch((error) =>
-        console.log("Error reloading for RTL:", error)
-      );
+    reloadApp();
+  }, [languageLoaded]);
+
+  // Saves the picked language and restarts the app in it (the layout
+  // direction and every screen's text are set at startup).
+  const changeLanguage = async (code) => {
+    setLanguageOpen(false);
+    if (code === appLanguage) return;
+    track("language_changed", { code });
+    try {
+      if (code === "system") {
+        await AsyncStorage.removeItem(LANGUAGE_KEY);
+      } else {
+        await AsyncStorage.setItem(LANGUAGE_KEY, code);
+      }
+      await flushEvents();
+    } catch (error) {
+      console.log("Error saving the language:", error);
     }
-  }, []);
+    const rtl = RTL_LANGUAGES.includes(code === "system" ? deviceLanguage : code);
+    if (Platform.OS !== "web") {
+      I18nManager.allowRTL(rtl);
+      I18nManager.forceRTL(rtl);
+    }
+    reloadApp();
+  };
 
   useEffect(() => {
     const getTrackingPermission = async () => {
+      // Google's consent form comes first, as Google requires for the EEA and
+      // UK. It shows only where needed, and only until the user answers.
+      try {
+        const info = await AdsConsent.gatherConsent();
+        setPrivacyOptionsRequired(
+          info.privacyOptionsRequirementStatus ===
+            AdsConsentPrivacyOptionsRequirementStatus.REQUIRED
+        );
+      } catch (error) {
+        console.log("Error gathering ads consent:", error);
+      }
       try {
         const permission = await requestTrackingPermission();
         if (permission === "authorized") {
@@ -955,7 +2120,11 @@ function Main() {
       } finally {
         setTrackingPermissionProcessEnd(true);
         try {
-          await mobileAds().initialize();
+          // Also true when consent was given in an earlier session and this
+          // launch couldn't reach Google.
+          const { canRequestAds: allowed } = await AdsConsent.getConsentInfo();
+          setCanRequestAds(allowed);
+          if (allowed) await mobileAds().initialize();
         } catch (error) {
           console.log("Error initializing ads:", error);
         }
@@ -965,14 +2134,41 @@ function Main() {
     getTrackingPermission();
   }, []);
 
+  // Lets EEA/UK users change their ads consent (Google requires this entry point).
+  const openPrivacyOptions = async () => {
+    try {
+      const info = await AdsConsent.showPrivacyOptionsForm();
+      setCanRequestAds(info.canRequestAds);
+      if (info.canRequestAds) await mobileAds().initialize();
+    } catch (error) {
+      console.log("Error showing privacy options:", error);
+    }
+  };
+
   useEffect(() => {
     if (!appReady) return;
     SplashScreen.hideAsync().catch(() => {});
-    setShowDescription(true);
   }, [appReady]);
 
+  // After the opening animation: the "list restored" note, and the "What is
+  // JUBA" screen on the first launch.
   useEffect(() => {
-    if (!trackingPermissionProcessEnd || adsDisabled) return;
+    if (!launchIntroDone) return;
+    if (draftRestoredRef.current) toast.show(i18n.t("draftRestored"));
+    (async () => {
+      try {
+        if (await AsyncStorage.getItem(INTRO_SEEN_KEY)) return;
+        await AsyncStorage.setItem(INTRO_SEEN_KEY, "true");
+      } catch (error) {
+        console.log("Error checking the intro:", error);
+      }
+      track("intro_shown");
+      setShowDescription(true);
+    })();
+  }, [launchIntroDone]);
+
+  useEffect(() => {
+    if (!canRequestAds || adsOff) return;
     const interstitial = InterstitialAd.createForAdRequest(
       adUnitIdInterstitial,
       {
@@ -1016,7 +2212,61 @@ function Main() {
       interstitialRef.current = null;
       setInterstitialLoaded(false);
     };
-  }, [isTrackingPermission, trackingPermissionProcessEnd, adsDisabled]);
+  }, [isTrackingPermission, canRequestAds, adsOff]);
+
+  useEffect(() => {
+    if (!canRequestAds || adsOff || !rewardedUnitId) return;
+    const rewarded = RewardedAd.createForAdRequest(rewardedUnitId, {
+      keywords: adKeywords,
+      requestNonPersonalizedAdsOnly: !isTrackingPermission,
+    });
+    rewardedRef.current = rewarded;
+    let retryTimer = null;
+    const unsubscribers = [
+      rewarded.addAdEventListener(RewardedAdEventType.LOADED, () =>
+        setRewardedLoaded(true)
+      ),
+      rewarded.addAdEventListener(RewardedAdEventType.EARNED_REWARD, () => {
+        track("rewarded_watched");
+        rewardEarnedRef.current = true;
+      }),
+      rewarded.addAdEventListener(AdEventType.CLOSED, () => {
+        setRewardedLoaded(false);
+        rewarded.load();
+        if (rewardEarnedRef.current) {
+          rewardEarnedRef.current = false;
+          exportPdfRef.current?.("reward");
+        }
+      }),
+      rewarded.addAdEventListener(AdEventType.ERROR, (error) => {
+        console.log("Rewarded error:", error);
+        setRewardedLoaded(false);
+        clearTimeout(retryTimer);
+        retryTimer = setTimeout(() => rewarded.load(), 60000);
+      }),
+    ];
+    rewarded.load();
+    return () => {
+      clearTimeout(retryTimer);
+      unsubscribers.forEach((unsubscribe) => unsubscribe());
+      rewardedRef.current = null;
+      setRewardedLoaded(false);
+    };
+  }, [isTrackingPermission, canRequestAds, adsOff, rewardedUnitId]);
+
+  // Expense currencies and per-expense splits are Pro features.
+  useEffect(() => {
+    if (isPro) return;
+    setExpenseCurrency(null);
+    setSplitOpen(false);
+  }, [isPro]);
+
+  useEffect(() => {
+    if (!resultsVisible) return;
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(
+      () => {}
+    );
+  }, [resultsVisible]);
 
   // Keep a valid payer selected in the expenses step.
   useEffect(() => {
@@ -1034,6 +2284,7 @@ function Main() {
   const goToStep = (step) => {
     Keyboard.dismiss();
     clearErrors();
+    stepDirectionRef.current = step >= currentStep ? 1 : -1;
     setCurrentStep(step);
   };
 
@@ -1073,6 +2324,8 @@ function Main() {
       return;
     }
     const friend = { id: newId(), name, expenses: [] };
+    track("friend_added", { friends: friends.length + 1 });
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     setFriends((prev) => [...prev, friend]);
     setSelectedIds((prev) => [...prev, friend.id]);
     setFriendName("");
@@ -1089,6 +2342,8 @@ function Main() {
         const remaining = splitWith.filter((id) => id !== friend.id);
         return remaining.length > 0 ? { ...rest, splitWith: remaining } : rest;
       };
+      track("friend_removed");
+      animateNextLayout();
       setFriends((prev) =>
         prev
           .filter((item) => item.id !== friend.id)
@@ -1110,11 +2365,16 @@ function Main() {
     ]);
   };
 
-  const addExpense = () => {
+  const failExpense = (message) => {
+    setExpenseError(message);
+    shakeExpense();
+  };
+
+  const addExpense = async () => {
+    if (addingExpenseRef.current) return;
     const amount = parseAmount(expenseAmount);
     if (!payerId || amount === null) {
-      setExpenseError(i18n.t("errorInvalidExpense"));
-      shakeExpense();
+      failExpense(i18n.t("errorInvalidExpense"));
       return;
     }
     const expense = { id: newId(), amount };
@@ -1125,12 +2385,36 @@ function Main() {
         .map((friend) => friend.id)
         .filter((id) => splitIds.includes(id));
       if (splitWith.length === 0) {
-        setExpenseError(i18n.t("errorNoSplit"));
-        shakeExpense();
+        failExpense(i18n.t("errorNoSplit"));
         return;
       }
       if (splitWith.length < friends.length) expense.splitWith = splitWith;
     }
+    // Pro: an expense in another currency is converted to the list's currency
+    // at today's rate, and the original amount is kept for display.
+    const foreignCurrency =
+      expenseCurrency && expenseCurrency !== currencyCode ? expenseCurrency : null;
+    if (foreignCurrency) {
+      addingExpenseRef.current = true;
+      const rate = await getRate(foreignCurrency, currencyCode);
+      addingExpenseRef.current = false;
+      if (!rate) {
+        failExpense(i18n.t("errorNoRate"));
+        return;
+      }
+      expense.amount = Math.round(amount * rate * 100) / 100;
+      if (expense.amount <= 0) {
+        failExpense(i18n.t("errorInvalidExpense"));
+        return;
+      }
+      expense.original = { amount, currency: foreignCurrency };
+    }
+    track("expense_added", {
+      foreign: !!foreignCurrency,
+      split: !!expense.splitWith,
+      described: !!expense.description,
+    });
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     setFriends((prev) =>
       prev.map((friend) =>
         friend.id === payerId
@@ -1143,67 +2427,137 @@ function Main() {
     clearErrors();
   };
 
+  // Deletes an expense right away, with an Undo button in the toast.
   const removeExpense = (friendId, expenseId) => {
+    const friend = friends.find((item) => item.id === friendId);
+    const index = friend?.expenses.findIndex((e) => e.id === expenseId) ?? -1;
+    if (index < 0) return;
+    const expense = friend.expenses[index];
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    animateNextLayout();
     setFriends((prev) =>
-      prev.map((friend) =>
-        friend.id === friendId
+      prev.map((item) =>
+        item.id === friendId
           ? {
-              ...friend,
-              expenses: friend.expenses.filter((e) => e.id !== expenseId),
+              ...item,
+              expenses: item.expenses.filter((e) => e.id !== expenseId),
             }
-          : friend
+          : item
       )
     );
+    track("expense_deleted");
+    toast.show(i18n.t("expenseDeleted"), {
+      label: i18n.t("undoButton"),
+      onPress: () => {
+        track("expense_undo");
+        setFriends((prev) =>
+          prev.map((item) => {
+            if (item.id !== friendId) return item;
+            if (item.expenses.some((e) => e.id === expenseId)) return item;
+            const expenses = [...item.expenses];
+            expenses.splice(Math.min(index, expenses.length), 0, expense);
+            return { ...item, expenses };
+          })
+        );
+      },
+    });
   };
 
   const toggleSplitOpen = () => {
+    if (!isPro && !splitOpen) {
+      openPro("split");
+      return;
+    }
     setExpenseError("");
     // Opening starts from everyone; closing goes back to everyone.
     setSplitIds(friends.map((friend) => friend.id));
+    animateNextLayout();
     setSplitOpen((open) => !open);
   };
 
   const toggleId = (ids, id) =>
     ids.includes(id) ? ids.filter((item) => item !== id) : [...ids, id];
 
-  const openSplitEdit = (friend, expense) => {
-    setSplitEditError("");
-    setSplitEdit({
+  const openExpenseEdit = (friend, expense) => {
+    setExpenseEditError("");
+    setExpenseEdit({
       friendId: friend.id,
+      payerId: friend.id,
       expenseId: expense.id,
-      label: `${expense.description || i18n.t("generalExpense")} · ${formatMoney(
-        expense.amount
-      )}`,
+      amount: String(expense.amount),
+      initialAmount: String(expense.amount),
+      original: expense.original ?? null,
+      description: expense.description ?? "",
       ids: getSplitWith(expense) ?? friends.map((item) => item.id),
     });
   };
 
-  const saveSplitEdit = () => {
-    const splitWith = friends
-      .map((friend) => friend.id)
-      .filter((id) => splitEdit.ids.includes(id));
-    if (splitWith.length === 0) {
-      setSplitEditError(i18n.t("errorNoSplit"));
-      shakeSplitEdit();
+  const changeExpenseEdit = (changes) => {
+    setExpenseEditError("");
+    setExpenseEdit((prev) => ({ ...prev, ...changes }));
+  };
+
+  const failExpenseEdit = (message) => {
+    setExpenseEditError(message);
+    shakeExpenseEdit();
+  };
+
+  const saveExpenseEdit = () => {
+    const edit = expenseEdit;
+    const amount = parseAmount(edit.amount);
+    if (amount === null) {
+      failExpenseEdit(i18n.t("errorInvalidExpense"));
       return;
     }
+    const splitWith = friends
+      .map((friend) => friend.id)
+      .filter((id) => edit.ids.includes(id));
+    if (splitWith.length === 0) {
+      failExpenseEdit(i18n.t("errorNoSplit"));
+      return;
+    }
+    const expense = { id: edit.expenseId, amount };
+    const description = edit.description.trim();
+    if (description) expense.description = description;
+    if (splitWith.length < friends.length) expense.splitWith = splitWith;
+    // A converted amount that wasn't changed keeps its original currency.
+    if (edit.original && edit.amount === edit.initialAmount) {
+      expense.original = edit.original;
+    }
     setFriends((prev) =>
-      prev.map((friend) =>
-        friend.id === splitEdit.friendId
-          ? {
-              ...friend,
-              expenses: friend.expenses.map((expense) => {
-                if (expense.id !== splitEdit.expenseId) return expense;
-                const { splitWith: _, ...rest } = expense;
-                return splitWith.length < friends.length
-                  ? { ...rest, splitWith }
-                  : rest;
-              }),
-            }
-          : friend
-      )
+      prev.map((friend) => {
+        if (edit.payerId === edit.friendId && friend.id === edit.friendId) {
+          // Same payer: replace the expense in place.
+          return {
+            ...friend,
+            expenses: friend.expenses.map((item) =>
+              item.id === edit.expenseId ? expense : item
+            ),
+          };
+        }
+        if (friend.id === edit.friendId) {
+          return {
+            ...friend,
+            expenses: friend.expenses.filter((item) => item.id !== edit.expenseId),
+          };
+        }
+        if (friend.id === edit.payerId) {
+          return { ...friend, expenses: [...friend.expenses, expense] };
+        }
+        return friend;
+      })
     );
-    setSplitEdit(null);
+    track("expense_edited", {
+      payer: edit.payerId !== edit.friendId,
+      amount: edit.amount !== edit.initialAmount,
+    });
+    setExpenseEdit(null);
+  };
+
+  const deleteEditedExpense = () => {
+    const { friendId, expenseId } = expenseEdit;
+    setExpenseEdit(null);
+    removeExpense(friendId, expenseId);
   };
 
   const adjustShares = (friendId, delta) => {
@@ -1240,11 +2594,23 @@ function Main() {
       failStep(i18n.t("errorNoExpenses"));
       return;
     }
+    track("step", { to: currentStep + 1 });
     goToStep(currentStep + 1);
   };
 
   // The results window opens only after the interstitial ad is closed.
   // If no ad could be loaded, the results open directly.
+  // The ad is skipped on the device's first calculation ever and when one was
+  // shown in the last few minutes.
+  const shouldShowInterstitial = () => {
+    if (!firstCalcDoneRef.current) {
+      firstCalcDoneRef.current = true;
+      AsyncStorage.setItem(FIRST_CALC_DONE_KEY, "true").catch(() => {});
+      return false;
+    }
+    return Date.now() - lastInterstitialAtRef.current >= INTERSTITIAL_INTERVAL_MS;
+  };
+
   const onCalculate = async () => {
     if (selectedIds.length === 0) {
       failStep(i18n.t("errorNoParticipants"));
@@ -1253,9 +2619,21 @@ function Main() {
     if (awaitingAdRef.current) return;
     Keyboard.dismiss();
     setStepError("");
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
     const interstitial = interstitialRef.current;
-    if (!adsDisabled && interstitialLoaded && interstitial) {
+    const showAd =
+      !adsOff && interstitialLoaded && !!interstitial && shouldShowInterstitial();
+    track("calculate", {
+      friends: friends.length,
+      participants: selectedIds.length,
+      expenses: friends.reduce((sum, friend) => sum + friend.expenses.length, 0),
+      transfers: results.transfers.length,
+      ad: showAd,
+      pro: isPro,
+    });
+    if (showAd) {
       awaitingAdRef.current = true;
+      lastInterstitialAtRef.current = Date.now();
       try {
         await interstitial.show();
       } catch (error) {
@@ -1306,6 +2684,7 @@ function Main() {
         failOnCancel: false,
       });
       if (result?.dismissedAction) return;
+      track("results_shared");
       sharedResultsRef.current = true;
       countShare();
     } catch (error) {
@@ -1328,13 +2707,106 @@ function Main() {
         title: i18n.t("recommendApp"),
         failOnCancel: false,
       });
-      if (!result?.dismissedAction) countShare();
+      if (!result?.dismissedAction) {
+        track("invite_shared");
+        countShare();
+      }
     } catch (error) {
       console.log("Error recommending the app:", error);
     }
   };
 
+  const formatOriginal = (original) =>
+    `${formatAmount(original.amount)} ${original.currency}`;
+
+  const openPro = (reason) => {
+    track("pro_viewed", { reason });
+    Keyboard.dismiss();
+    setProReason(reason);
+  };
+
+  const restorePurchase = async () => {
+    const owned = await restorePro();
+    track("pro_restored", { found: owned === true });
+    toast.show(
+      i18n.t(
+        owned ? "proRestored" : owned === false ? "proNothingToRestore" : "tipError"
+      )
+    );
+  };
+
+  const exportPdf = async (via = "pro") => {
+    if (exportingRef.current) return;
+    exportingRef.current = true;
+    try {
+      const uri = await createReportPdf({
+        t: (key, options) => i18n.t(key, options),
+        isRTL,
+        listName: currentListName,
+        dateText: new Date().toLocaleDateString(),
+        friends,
+        selectedIds,
+        results,
+        formatMoney,
+        formatOriginal,
+      });
+      const result = await Share.open({
+        url: uri,
+        type: "application/pdf",
+        title: i18n.t("proPdfTitle"),
+        failOnCancel: false,
+      });
+      track("pdf_exported", { via, shared: !result?.dismissedAction });
+      if (!result?.dismissedAction) {
+        sharedResultsRef.current = true;
+        countShare();
+      }
+    } catch (error) {
+      console.log("Error exporting the PDF:", error);
+      toast.show(i18n.t("pdfError"));
+    } finally {
+      exportingRef.current = false;
+    }
+  };
+  exportPdfRef.current = exportPdf;
+
+  const onPdfPress = () => {
+    if (isPro) {
+      exportPdf();
+    } else {
+      openPro("pdf");
+    }
+  };
+
+  // Free users can watch a rewarded video for one PDF export, which starts
+  // when the video is closed after earning the reward.
+  const watchAdForPdf = async () => {
+    const rewarded = rewardedRef.current;
+    setProReason(null);
+    if (!rewarded || !rewardedLoaded) {
+      toast.show(i18n.t("videoNotReady"));
+      return;
+    }
+    rewardEarnedRef.current = false;
+    try {
+      await rewarded.show();
+    } catch (error) {
+      console.log("Error showing the rewarded video:", error);
+      toast.show(i18n.t("videoNotReady"));
+    }
+  };
+
+  const onExpenseCurrencyPress = () => {
+    if (isPro) {
+      Keyboard.dismiss();
+      setCurrencyPickerOpen(true);
+    } else {
+      openPro("currency");
+    }
+  };
+
   const resetList = () => {
+    if (friends.length > 0) track("new_list");
     setFriends([]);
     setSelectedIds([]);
     setCurrentListName("");
@@ -1398,6 +2870,7 @@ function Main() {
       setSavedLists(updated);
       setCurrentListName(name);
       setSaveModalVisible(false);
+      track("list_saved", { lists: updated.length });
       toast.show(i18n.t("listSaved"));
     } catch (error) {
       console.log("Error saving list:", error);
@@ -1430,6 +2903,7 @@ function Main() {
         loadedFriends.some((friend) => friend.expenses.length > 0);
       goToStep(complete ? 3 : 1);
       setSavedListsVisible(false);
+      track("list_loaded");
       toast.show(i18n.t("listLoaded"));
     };
     if (friends.length === 0) {
@@ -1494,11 +2968,16 @@ function Main() {
       </Animated.View>
       <ErrorText message={friendError} />
       {friends.length === 0 ? (
-        <AppText style={styles.emptyText}>{i18n.t("noFriendsYet")}</AppText>
+        <FadeIn style={styles.emptyState}>
+          <View style={styles.emptyStateIcon}>
+            <Feather name="users" size={30} color={PURPLE} />
+          </View>
+          <AppText style={styles.emptyText}>{i18n.t("noFriendsYet")}</AppText>
+        </FadeIn>
       ) : (
         friends.map((friend) => (
-          <View key={friend.id} style={styles.listRow}>
-            <Avatar />
+          <FadeIn key={friend.id} style={styles.listRow}>
+            <Avatar name={friend.name} />
             <AppText style={styles.listRowTitle} numberOfLines={1}>
               {friend.name}
             </AppText>
@@ -1508,7 +2987,7 @@ function Main() {
             >
               <Feather name="x-circle" size={24} color="#BDBDBD" />
             </TouchableOpacity>
-          </View>
+          </FadeIn>
         ))
       )}
     </>
@@ -1554,19 +3033,38 @@ function Main() {
         })}
       </View>
       <Animated.View style={[styles.inputRow, expenseShakeStyle]}>
+        <TouchableOpacity
+          onPress={onExpenseCurrencyPress}
+          accessibilityLabel={i18n.t("expenseCurrencyTitle")}
+          style={styles.currencyButton}
+        >
+          <Text allowFontScaling={false} style={styles.currencyButtonFlag}>
+            {currencyItem(expenseCurrency ?? currencyCode)?.flag}
+          </Text>
+          <AppText style={styles.currencyButtonText}>
+            {expenseCurrency ?? currencyCode}
+          </AppText>
+          <Feather
+            name={isPro ? "chevron-down" : "lock"}
+            size={isPro ? 16 : 12}
+            color={PURPLE}
+          />
+        </TouchableOpacity>
         <AppInput
           value={expenseAmount}
           onChangeText={(text) => {
             setExpenseAmount(text);
             setExpenseError("");
           }}
-          placeholder={`${i18n.t("expenseAmountPlaceholder")} (${currencySymbol})`}
+          placeholder={i18n.t("expenseAmountPlaceholder")}
           keyboardType="decimal-pad"
           maxLength={12}
           returnKeyType="next"
           onSubmitEditing={() => descriptionInput.current?.focus()}
           style={[styles.amountInput, inputDirectionStyle]}
         />
+      </Animated.View>
+      <View style={styles.inputRow}>
         <AppInput
           ref={descriptionInput}
           value={expenseDescription}
@@ -1576,23 +3074,32 @@ function Main() {
           returnKeyType="done"
           submitBehavior="blurAndSubmit"
           onSubmitEditing={addExpense}
-          style={[styles.inputRowSecond, inputDirectionStyle]}
+          style={[styles.inputBelow, inputDirectionStyle]}
         />
-      </Animated.View>
+      </View>
+      {expenseCurrency && expenseCurrency !== currencyCode ? (
+        <AppText style={styles.conversionHint}>
+          {i18n.t("expenseCurrencyHint", { currency: currencyCode })}
+        </AppText>
+      ) : null}
       <TouchableOpacity
         onPress={toggleSplitOpen}
         hitSlop={6}
         style={styles.splitToggle}
       >
         <Feather name="users" size={16} color={PURPLE} />
-        <AppText style={styles.splitToggleText} numberOfLines={1}>
+        <AppText style={styles.splitToggleText} numberOfLines={2}>
           {i18n.t("splitAdvanced")}
         </AppText>
-        <Feather
-          name={splitOpen ? "chevron-up" : "chevron-down"}
-          size={18}
-          color={PURPLE}
-        />
+        {isPro ? (
+          <Feather
+            name={splitOpen ? "chevron-up" : "chevron-down"}
+            size={18}
+            color={PURPLE}
+          />
+        ) : (
+          <ProBadge />
+        )}
       </TouchableOpacity>
       {splitOpen ? (
         <View style={styles.splitPanel}>
@@ -1618,7 +3125,7 @@ function Main() {
       {friends.map((friend) => (
         <View key={friend.id} style={styles.expenseGroup}>
           <View style={styles.expenseGroupHeader}>
-            <Avatar size={26} />
+            <Avatar name={friend.name} size={26} />
             <AppText style={styles.expenseGroupName} numberOfLines={1}>
               {friend.name}
             </AppText>
@@ -1638,9 +3145,9 @@ function Main() {
             friend.expenses.map((expense) => {
               const splitWith = getSplitWith(expense);
               return (
+                <FadeIn key={expense.id}>
                 <TouchableOpacity
-                  key={expense.id}
-                  onPress={() => openSplitEdit(friend, expense)}
+                  onPress={() => openExpenseEdit(friend, expense)}
                   activeOpacity={0.7}
                   style={styles.expenseRow}
                 >
@@ -1653,6 +3160,13 @@ function Main() {
                     <AppText numberOfLines={1}>
                       {expense.description || i18n.t("generalExpense")}
                     </AppText>
+                    {expense.original ? (
+                      <AppText style={styles.expenseSharedBy} numberOfLines={1}>
+                        {i18n.t("paidOriginal", {
+                          amount: formatOriginal(expense.original),
+                        })}
+                      </AppText>
+                    ) : null}
                     {splitWith ? (
                       <AppText style={styles.expenseSharedBy} numberOfLines={2}>
                         {i18n.t("sharedBy", {
@@ -1671,9 +3185,10 @@ function Main() {
                     onPress={() => removeExpense(friend.id, expense.id)}
                     hitSlop={8}
                   >
-                    <Feather name="trash-2" size={18} color="#E53935" />
+                    <Feather name="trash-2" size={18} color={DANGER} />
                   </TouchableOpacity>
                 </TouchableOpacity>
+                </FadeIn>
               );
             })
           )}
@@ -1724,6 +3239,9 @@ function Main() {
               size={24}
               color={selected ? PURPLE : "#9E9E9E"}
             />
+            <View style={[styles.participantAvatar, !selected && styles.mutedAvatar]}>
+              <Avatar name={friend.name} size={30} />
+            </View>
             <View style={styles.participantName}>
               <AppText style={styles.participantNameText} numberOfLines={1}>
                 {friend.name}
@@ -1802,9 +3320,17 @@ function Main() {
         <View
           style={[
             styles.resultsCard,
-            { maxHeight: windowHeight - insets.top - insets.bottom - 32 },
+            { maxHeight: screenHeight - insets.top - insets.bottom - 32 },
           ]}
         >
+          <TouchableOpacity
+            onPress={closeResults}
+            hitSlop={8}
+            accessibilityLabel={i18n.t("close")}
+            style={styles.resultsClose}
+          >
+            <Feather name="x" size={20} color="#616161" />
+          </TouchableOpacity>
           <ScrollView
             style={styles.resultsScroll}
             contentContainerStyle={styles.resultsContent}
@@ -1814,8 +3340,12 @@ function Main() {
               selectedIds={selectedIds}
               results={results}
               formatMoney={formatMoney}
+              listName={currentListName}
+              animate
             />
-            <TipJarCard tips={tips} onBuy={buyTip} buying={buying} />
+            {!isPro && proPrice ? (
+              <ProCard price={proPrice} onPress={() => openPro("results")} />
+            ) : null}
           </ScrollView>
 
           <View style={styles.dialogButtonsRow}>
@@ -1828,15 +3358,16 @@ function Main() {
             />
             <OutlineButton
               small
-              icon="save"
-              title={i18n.t("saveList")}
-              onPress={openSaveModal}
+              icon={isPro ? "file-text" : "lock"}
+              title={i18n.t("exportPdf")}
+              onPress={onPdfPress}
               style={styles.flexButton}
             />
             <OutlineButton
               small
-              title={i18n.t("close")}
-              onPress={closeResults}
+              icon="save"
+              title={i18n.t("saveList")}
+              onPress={openSaveModal}
               style={styles.flexButton}
             />
           </View>
@@ -1852,6 +3383,7 @@ function Main() {
             selectedIds={selectedIds}
             results={results}
             formatMoney={formatMoney}
+            listName={currentListName}
           />
           <ShareFooter />
         </View>
@@ -1886,7 +3418,7 @@ function Main() {
         <View
           style={[
             styles.dialogCard,
-            { maxHeight: windowHeight - insets.top - insets.bottom - 32 },
+            { maxHeight: screenHeight - insets.top - insets.bottom - 32 },
           ]}
         >
           <AppText style={styles.dialogTitle}>
@@ -1975,6 +3507,9 @@ function Main() {
         transparent
         statusBarTranslucent
         navigationBarTranslucent
+        onShow={() =>
+          descriptionScrollRef.current?.scrollTo({ y: 0, animated: false })
+        }
         onRequestClose={() => setShowDescription(false)}
       >
         <View style={styles.modalOverlay}>
@@ -1985,12 +3520,15 @@ function Main() {
             >
               <Feather name="x-circle" size={28} color={PURPLE} />
             </TouchableOpacity>
-            <ScrollView contentContainerStyle={styles.descriptionContent}>
+            <ScrollView
+              ref={descriptionScrollRef}
+              contentContainerStyle={styles.descriptionContent}
+            >
               <Text style={styles.descriptionTitle}>
-                {i18n.t("whatIsJuba")}
+                {RTL_MARK + i18n.t("whatIsJuba")}
               </Text>
               <Text style={styles.descriptionText}>
-                {i18n.t("appDescription")}
+                {RTL_MARK + i18n.t("appDescription")}
               </Text>
               <View style={styles.featuresGrid}>
                 {features.map((feature) => (
@@ -2003,10 +3541,10 @@ function Main() {
                     />
                     <View style={styles.featureTextContainer}>
                       <Text style={[styles.featureTitle, rtlTextStyle]}>
-                        {i18n.t(feature.title)}
+                        {RTL_MARK + i18n.t(feature.title)}
                       </Text>
                       <Text style={[styles.featureDesc, rtlTextStyle]}>
-                        {i18n.t(feature.desc)}
+                        {RTL_MARK + i18n.t(feature.desc)}
                       </Text>
                     </View>
                   </View>
@@ -2014,16 +3552,34 @@ function Main() {
               </View>
               <View style={styles.howItWorksBox}>
                 <Text style={[styles.howItWorksTitle, rtlTextStyle]}>
-                  {i18n.t("howItWorksTitle")}
+                  {RTL_MARK + i18n.t("howItWorksTitle")}
                 </Text>
                 {[1, 2, 3, 4, 5].map((step) => (
                   <Text key={step} style={[styles.howItWorksStep, rtlTextStyle]}>
-                    {`${step}. ${i18n.t(`howStep${step}`)}`}
+                    {`${RTL_MARK}${step}. ${i18n.t(`howStep${step}`)}`}
                   </Text>
                 ))}
               </View>
+              <View style={styles.privacyLinks}>
+                <TouchableOpacity
+                  onPress={() =>
+                    Linking.openURL(
+                      `${PRIVACY_POLICY_URL}?lang=${i18n.locale === "he" ? "he" : "en"}`
+                    ).catch(() => {})
+                  }
+                >
+                  <Text style={styles.privacyLink}>{i18n.t("privacyPolicy")}</Text>
+                </TouchableOpacity>
+                {privacyOptionsRequired ? (
+                  <TouchableOpacity onPress={openPrivacyOptions}>
+                    <Text style={styles.privacyLink}>
+                      {i18n.t("privacySettings")}
+                    </Text>
+                  </TouchableOpacity>
+                ) : null}
+              </View>
               {deviceId ? (
-                <Text selectable style={styles.deviceIdText}>
+                <Text style={styles.deviceIdText}>
                   {`${i18n.t("deviceIdLabel")}: ${deviceId.slice(0, 8)}`}
                 </Text>
               ) : null}
@@ -2038,18 +3594,17 @@ function Main() {
     return (
       <View style={styles.loadingContainer}>
         <Image
-          style={styles.loadingImage}
-          source={require("./assets/JubaGif.gif")}
-          resizeMode="contain"
+          style={styles.introLogoImage}
+          source={require("./assets/icon-apple.png")}
         />
-        <Text style={styles.loadingText}>loading...</Text>
       </View>
     );
   }
 
+  const showBanner = canRequestAds && !adsOff;
   const banner = (unitId) =>
-    trackingPermissionProcessEnd && !adsDisabled ? (
-      <View style={styles.banner}>
+    showBanner ? (
+      <View style={[styles.banner, { paddingBottom: insets.bottom }]}>
         <BannerAd
           unitId={unitId}
           size={BannerAdSize.ANCHORED_ADAPTIVE_BANNER}
@@ -2082,6 +3637,29 @@ function Main() {
         >
           <Feather name="user-plus" size={24} color="white" />
         </TouchableOpacity>
+        <TouchableOpacity
+          onPress={() => setLanguageOpen(true)}
+          hitSlop={10}
+          accessibilityLabel={i18n.t("languageTitle")}
+          style={[styles.headerLanguageButton, { top: insets.top + 10 }]}
+        >
+          <Feather name="globe" size={24} color="white" />
+        </TouchableOpacity>
+        <TouchableOpacity
+          onPress={() => openPro("header")}
+          hitSlop={8}
+          accessibilityLabel={i18n.t("proTitle")}
+          style={[
+            styles.headerProButton,
+            isPro && styles.headerProButtonActive,
+            { top: insets.top + 10 },
+          ]}
+        >
+          <Feather name="star" size={12} color={isPro ? "white" : PURPLE} />
+          <AppText style={[styles.headerProText, isPro && { color: "white" }]}>
+            PRO
+          </AppText>
+        </TouchableOpacity>
         <AppText style={styles.headerTitle}>JUBA</AppText>
         <AppText style={styles.headerSubtitle}>
           {i18n.t("expenseCalculator")}
@@ -2089,31 +3667,21 @@ function Main() {
       </LinearGradient>
 
       <View style={styles.toolbar}>
-        <View style={styles.currencyPicker}>
-          <DropDownPicker
-            open={currencyOpen}
-            setOpen={setCurrencyOpen}
-            value={currencyCode}
-            setValue={setCurrencyCode}
-            items={Currencies}
-            listMode="MODAL"
-            searchable
-            searchPlaceholder={i18n.t("searchCurrency")}
-            modalProps={{
-              animationType: "slide",
-              statusBarTranslucent: true,
-              navigationBarTranslucent: true,
-            }}
-            modalContentContainerStyle={{
-              paddingTop: insets.top,
-              paddingBottom: insets.bottom,
-            }}
-            style={styles.dropdown}
-            textStyle={styles.dropdownText}
-            searchTextInputProps={{ maxLength: 25, allowFontScaling: false }}
-            labelProps={{ numberOfLines: 1, allowFontScaling: false }}
-          />
-        </View>
+        <TouchableOpacity
+          onPress={() => setCurrencyOpen(true)}
+          accessibilityLabel={i18n.t("listCurrencyTitle")}
+          style={styles.toolbarButton}
+        >
+          <View style={styles.toolbarCurrency}>
+            <Text allowFontScaling={false} style={styles.toolbarFlag}>
+              {currencyItem(currencyCode)?.flag}
+            </Text>
+            <AppText style={styles.toolbarCurrencyCode}>{currencyCode}</AppText>
+          </View>
+          <AppText style={styles.toolbarButtonText} numberOfLines={2}>
+            {i18n.t("currencyLabel")}
+          </AppText>
+        </TouchableOpacity>
         <ToolbarButton
           icon="folder"
           label={i18n.t("savedListsTitle")}
@@ -2137,15 +3705,19 @@ function Main() {
           showsVerticalScrollIndicator={false}
           contentContainerStyle={[
             styles.scrollContent,
-            { paddingBottom: insets.bottom + 16 },
+            { paddingBottom: (showBanner ? 0 : insets.bottom) + 16 },
           ]}
         >
-          {banner(adUnitId)}
           <StepIndicator currentStep={currentStep} onStepPress={goToStep} />
           <View style={styles.card}>
-            {currentStep === 1 ? renderFriendsStep() : null}
-            {currentStep === 2 ? renderExpensesStep() : null}
-            {currentStep === 3 ? renderParticipantsStep() : null}
+            <StepTransition
+              key={currentStep}
+              direction={stepDirectionRef.current}
+            >
+              {currentStep === 1 ? renderFriendsStep() : null}
+              {currentStep === 2 ? renderExpensesStep() : null}
+              {currentStep === 3 ? renderParticipantsStep() : null}
+            </StepTransition>
           </View>
           <ErrorText message={stepError} style={stepShakeStyle} />
           <View style={styles.navRow}>
@@ -2174,9 +3746,9 @@ function Main() {
               />
             )}
           </View>
-          {banner(adUnitId2)}
         </ScrollView>
       </KeyboardAvoidingView>
+      {banner(adUnitId)}
 
       {Platform.OS === "ios" ? (
         <InputAccessoryView nativeID={inputAccessoryViewID}>
@@ -2188,28 +3760,81 @@ function Main() {
         </InputAccessoryView>
       ) : null}
 
-      <ToastView toast={toast} bottom={insets.bottom + 24} />
+      <ToastView
+        toast={toast}
+        bottom={insets.bottom + (showBanner ? 84 : 24)}
+      />
       {renderDescriptionModal()}
       {renderResultsModal()}
       {renderSavedListsModal()}
-      <SplitEditorModal
-        edit={splitEdit}
+      <ExpenseEditorModal
+        edit={expenseEdit}
+        isPro={isPro}
+        onLockedSplit={() => openPro("split")}
         friends={friends}
+        currencySymbol={currencySymbol}
+        onChange={changeExpenseEdit}
         onToggle={(id) => {
-          setSplitEditError("");
-          setSplitEdit((prev) => ({ ...prev, ids: toggleId(prev.ids, id) }));
+          setExpenseEditError("");
+          setExpenseEdit((prev) => ({ ...prev, ids: toggleId(prev.ids, id) }));
         }}
-        onSelectAll={() => {
-          setSplitEditError("");
-          setSplitEdit((prev) => ({
-            ...prev,
-            ids: friends.map((friend) => friend.id),
-          }));
+        onSelectAll={() =>
+          changeExpenseEdit({ ids: friends.map((friend) => friend.id) })
+        }
+        error={expenseEditError}
+        shakeStyle={expenseEditShakeStyle}
+        onSave={saveExpenseEdit}
+        onDelete={deleteEditedExpense}
+        onClose={() => setExpenseEdit(null)}
+      />
+      <CurrencyPickerModal
+        visible={currencyOpen}
+        title={i18n.t("listCurrencyTitle")}
+        hint={i18n.t("listCurrencyHint")}
+        selected={currencyCode}
+        onSelect={(code) => {
+          if (code !== currencyCode) track("currency_changed", { code });
+          setCurrencyCode(code);
+          setCurrencyOpen(false);
         }}
-        error={splitEditError}
-        shakeStyle={splitEditShakeStyle}
-        onSave={saveSplitEdit}
-        onClose={() => setSplitEdit(null)}
+        onClose={() => setCurrencyOpen(false)}
+      />
+      <CurrencyPickerModal
+        visible={currencyPickerOpen}
+        title={i18n.t("expenseCurrencyTitle")}
+        hint={i18n.t("expenseCurrencyHint", { currency: currencyCode })}
+        selected={expenseCurrency ?? currencyCode}
+        showAttribution
+        onSelect={(code) => {
+          track("expense_currency", { code });
+          setExpenseCurrency(code === currencyCode ? null : code);
+          setExpenseError("");
+          setCurrencyPickerOpen(false);
+        }}
+        onClose={() => setCurrencyPickerOpen(false)}
+      />
+      <LanguagePickerModal
+        visible={languageOpen}
+        selected={appLanguage}
+        onSelect={changeLanguage}
+        onClose={() => setLanguageOpen(false)}
+      />
+      {launchIntroDone ? null : (
+        <LaunchIntro onDone={() => setLaunchIntroDone(true)} />
+      )}
+      <ProModal
+        visible={proReason !== null}
+        isPro={isPro}
+        price={proPrice}
+        buying={buying}
+        onBuy={() => {
+          track("pro_purchase_started", { reason: proReason });
+          buyPro();
+        }}
+        onRestore={restorePurchase}
+        canWatchAd={proReason === "pdf" && rewardedLoaded}
+        onWatchAd={watchAdForPdf}
+        onClose={() => setProReason(null)}
       />
       <SaveListModal
         visible={saveModalVisible && !resultsVisible}
@@ -2253,13 +3878,6 @@ const styles = StyleSheet.create({
     alignItems: "center",
     backgroundColor: "white",
   },
-  loadingImage: {
-    width: horizontalScale(200),
-    height: verticalScale(200),
-  },
-  loadingText: {
-    fontSize: moderateScale(20),
-  },
   header: {
     alignItems: "center",
     justifyContent: "center",
@@ -2278,6 +3896,19 @@ const styles = StyleSheet.create({
     position: "absolute",
     start: 16,
   },
+  headerLanguageButton: {
+    position: "absolute",
+    start: 56,
+  },
+  languageIcon: {
+    marginEnd: 14,
+  },
+  languageName: {
+    fontSize: 16,
+    color: "#2B2B2B",
+    // Names in Arabic or Hebrew would otherwise align to the other side.
+    textAlign: "left",
+  },
   headerTitle: {
     color: "white",
     fontSize: moderateScale(44),
@@ -2288,47 +3919,54 @@ const styles = StyleSheet.create({
   },
   toolbar: {
     flexDirection: "row",
-    alignItems: "center",
-    paddingHorizontal: 10,
+    alignItems: "flex-start",
+    paddingHorizontal: 4,
     paddingVertical: 8,
     backgroundColor: "white",
     borderBottomWidth: 1,
     borderBottomColor: "#E0E0E0",
   },
-  currencyPicker: {
-    flex: 1,
-    marginEnd: 4,
-  },
-  dropdown: {
-    backgroundColor: "#fafafa",
-    borderColor: "#CECECE",
-    minHeight: 44,
-  },
-  dropdownText: {
-    fontFamily: "Varela",
-    fontSize: 14,
-  },
   toolbarButton: {
-    width: 60,
+    flex: 1,
     alignItems: "center",
     paddingHorizontal: 2,
   },
   toolbarButtonText: {
-    fontSize: 10,
+    fontSize: 12,
+    lineHeight: 15,
     color: PURPLE,
-    marginTop: 2,
+    marginTop: 3,
+    textAlign: "center",
+  },
+  toolbarCurrency: {
+    flexDirection: "row",
+    alignItems: "center",
+    height: 22,
+  },
+  toolbarFlag: {
+    fontSize: 18,
+  },
+  toolbarCurrencyCode: {
+    color: PURPLE,
+    fontSize: 14,
+    fontWeight: "bold",
+    marginStart: 4,
   },
   scrollContent: {
     alignItems: "center",
     paddingTop: 4,
   },
   banner: {
-    marginVertical: verticalScale(10),
+    alignItems: "center",
+    backgroundColor: "white",
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: "#D6D6D6",
   },
   stepIndicator: {
     flexDirection: "row",
     alignItems: "flex-start",
     width: "92%",
+    maxWidth: CONTENT_MAX_WIDTH,
     marginBottom: 12,
   },
   stepItem: {
@@ -2368,14 +4006,17 @@ const styles = StyleSheet.create({
     height: 2,
     marginTop: 15,
     backgroundColor: "#BDBDBD",
+    overflow: "hidden",
   },
-  stepLineActive: {
+  stepLineFill: {
+    height: "100%",
     backgroundColor: PURPLE,
   },
   card: {
     backgroundColor: "white",
     borderRadius: moderateScale(12),
     width: "92%",
+    maxWidth: CONTENT_MAX_WIDTH,
     padding: 16,
     elevation: 2,
     shadowColor: "#000",
@@ -2399,6 +4040,7 @@ const styles = StyleSheet.create({
   },
   input: {
     flex: 1,
+    minWidth: 0,
     height: 48,
     borderWidth: 1,
     borderColor: "#CECECE",
@@ -2421,12 +4063,11 @@ const styles = StyleSheet.create({
   inputRowButton: {
     marginStart: 8,
   },
-  inputRowSecond: {
-    flex: 1.6,
-    marginStart: 8,
-  },
   amountInput: {
     flex: 1,
+  },
+  inputBelow: {
+    marginTop: 4,
   },
   errorText: {
     color: "#E53935",
@@ -2437,6 +4078,24 @@ const styles = StyleSheet.create({
     color: "grey",
     textAlign: "center",
     paddingVertical: 16,
+  },
+  emptyState: {
+    alignItems: "center",
+    paddingTop: 16,
+  },
+  emptyStateIcon: {
+    width: 64,
+    height: 64,
+    borderRadius: 32,
+    backgroundColor: "#F3E6F8",
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  participantAvatar: {
+    marginStart: 10,
+  },
+  mutedAvatar: {
+    opacity: 0.35,
   },
   emptyTextSmall: {
     color: "#9E9E9E",
@@ -2463,6 +4122,11 @@ const styles = StyleSheet.create({
   avatar: {
     justifyContent: "center",
     alignItems: "center",
+  },
+  avatarText: {
+    color: "white",
+    fontFamily: "Varela",
+    fontWeight: "bold",
   },
   fieldLabel: {
     color: "#474747",
@@ -2540,13 +4204,62 @@ const styles = StyleSheet.create({
   splitToggle: {
     flexDirection: "row",
     alignItems: "center",
-    alignSelf: "flex-start",
+    alignSelf: "stretch",
     marginTop: 10,
   },
   splitToggleText: {
+    flexShrink: 1,
     color: PURPLE,
     fontSize: 14,
     marginHorizontal: 6,
+  },
+  intro: {
+    ...StyleSheet.absoluteFillObject,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "white",
+    overflow: "hidden",
+  },
+  introLogo: {
+    width: 128,
+    height: 128,
+    borderRadius: 32,
+    backgroundColor: "white",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  introLogoImage: {
+    width: 100,
+    height: 100,
+  },
+  introLetters: {
+    position: "absolute",
+    top: "50%",
+    marginTop: 90,
+    flexDirection: "row",
+    // Letters of a Latin brand name, so always left to right.
+    direction: "ltr",
+  },
+  introLetter: {
+    color: "white",
+    fontFamily: "Varela",
+    fontSize: 52,
+    letterSpacing: 6,
+    marginHorizontal: 2,
+  },
+  proBadge: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 10,
+    backgroundColor: PURPLE,
+  },
+  proBadgeText: {
+    color: "white",
+    fontSize: 11,
+    fontWeight: "bold",
+    marginStart: 3,
   },
   splitPanel: {
     marginTop: 8,
@@ -2577,8 +4290,25 @@ const styles = StyleSheet.create({
     marginStart: 6,
     flexShrink: 1,
   },
-  splitEditorChips: {
-    marginTop: 12,
+  editorCard: {
+    maxHeight: "88%",
+  },
+  editorSectionLabel: {
+    marginTop: 14,
+  },
+  editorSectionHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  flexShrink: {
+    flexShrink: 1,
+  },
+  lockedChips: {
+    opacity: 0.55,
+  },
+  dangerButton: {
+    borderColor: DANGER,
   },
   selectionButtonsRow: {
     flexDirection: "row",
@@ -2644,6 +4374,7 @@ const styles = StyleSheet.create({
   navRow: {
     flexDirection: "row",
     width: "92%",
+    maxWidth: CONTENT_MAX_WIDTH,
     marginTop: 14,
   },
   button: {
@@ -2681,6 +4412,9 @@ const styles = StyleSheet.create({
     flex: 1,
     marginHorizontal: 4,
   },
+  disabled: {
+    opacity: 0.5,
+  },
   modalOverlay: {
     flex: 1,
     justifyContent: "center",
@@ -2691,6 +4425,7 @@ const styles = StyleSheet.create({
     backgroundColor: "white",
     borderRadius: 16,
     width: "90%",
+    maxWidth: 520,
     padding: 18,
     elevation: 6,
   },
@@ -2707,7 +4442,8 @@ const styles = StyleSheet.create({
   resultsCard: {
     backgroundColor: "white",
     borderRadius: 16,
-    width: windowWidth * 0.95,
+    width: RESULTS_WIDTH,
+    maxWidth: "95%",
     paddingBottom: 12,
     paddingHorizontal: 8,
     elevation: 6,
@@ -2722,8 +4458,9 @@ const styles = StyleSheet.create({
   shareSnapshot: {
     position: "absolute",
     top: 0,
-    left: windowWidth * 2,
-    width: windowWidth * 0.95,
+    // Far off-screen in either orientation.
+    left: longSide * 2,
+    width: RESULTS_WIDTH,
     paddingHorizontal: 20,
   },
   shareFooter: {
@@ -2760,6 +4497,12 @@ const styles = StyleSheet.create({
   resultsTitle: {
     fontSize: moderateScale(22),
     textAlign: "center",
+  },
+  resultsSubtitle: {
+    color: "#9E9E9E",
+    fontSize: 13,
+    textAlign: "center",
+    marginTop: 2,
     marginBottom: 12,
   },
   statsRow: {
@@ -2815,7 +4558,7 @@ const styles = StyleSheet.create({
     borderBottomColor: "grey",
   },
   transferPerson: {
-    width: windowWidth * 0.2,
+    width: RESULTS_WIDTH * 0.21,
     alignItems: "center",
   },
   transferName: {
@@ -2868,6 +4611,18 @@ const styles = StyleSheet.create({
     color: "white",
     textAlign: "center",
   },
+  toastWithAction: {
+    flexDirection: "row",
+    alignItems: "center",
+  },
+  toastAction: {
+    marginStart: 16,
+  },
+  toastActionText: {
+    color: "#F48FB1",
+    fontSize: 15,
+    fontWeight: "bold",
+  },
   accessory: {
     backgroundColor: "#f0f0f0",
     padding: 10,
@@ -2881,6 +4636,7 @@ const styles = StyleSheet.create({
     backgroundColor: "#fff",
     borderRadius: 18,
     width: "90%",
+    maxWidth: 520,
     maxHeight: "85%",
     elevation: 6,
     shadowColor: "#000",
@@ -2954,57 +4710,333 @@ const styles = StyleSheet.create({
     marginBottom: 2,
     paddingLeft: 8,
   },
+  privacyLinks: {
+    flexDirection: "row",
+    justifyContent: "center",
+    flexWrap: "wrap",
+    gap: 20,
+    marginTop: 20,
+  },
+  privacyLink: {
+    fontSize: 14,
+    color: PURPLE,
+    textDecorationLine: "underline",
+  },
   deviceIdText: {
-    marginTop: 16,
+    marginTop: 12,
     fontSize: 12,
     color: "#aaa",
     textAlign: "center",
   },
-  tipCard: {
-    marginHorizontal: 12,
-    marginTop: 28,
+  proPromo: {
+    flexDirection: "row",
+    alignItems: "center",
+    marginHorizontal: 8,
+    marginTop: 24,
     marginBottom: 8,
-    padding: 14,
+    padding: 12,
     borderRadius: 14,
     borderWidth: 1,
     borderColor: "#E9D7EE",
     backgroundColor: "#FBF6FC",
   },
-  tipTitle: {
+  proPromoIcon: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: PURPLE,
+    justifyContent: "center",
+    alignItems: "center",
+    marginEnd: 10,
+  },
+  proPromoTitle: {
     color: PURPLE,
-    fontSize: 17,
+    fontSize: 15,
+  },
+  proPromoDesc: {
+    color: "#757575",
+    fontSize: 12,
+    marginTop: 2,
+    marginEnd: 8,
+  },
+  proSheet: {
+    backgroundColor: "white",
+    borderRadius: 20,
+    width: "92%",
+    maxWidth: 520,
+    maxHeight: "90%",
+    overflow: "hidden",
+    elevation: 8,
+  },
+  proHeader: {
+    alignItems: "center",
+    paddingTop: 26,
+    paddingBottom: 20,
+    paddingHorizontal: 20,
+  },
+  proClose: {
+    position: "absolute",
+    top: 12,
+    end: 12,
+  },
+  proStar: {
+    width: 64,
+    height: 64,
+    borderRadius: 32,
+    backgroundColor: "white",
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  proTitle: {
+    color: "white",
+    fontSize: 28,
+    marginTop: 10,
+  },
+  proSubtitle: {
+    color: "white",
+    opacity: 0.9,
+    fontSize: 15,
+    marginTop: 2,
     textAlign: "center",
   },
-  tipDescription: {
-    color: "grey",
+  proBody: {
+    padding: 18,
+  },
+  proFeature: {
+    flexDirection: "row",
+    alignItems: "center",
+    marginBottom: 14,
+  },
+  proFeatureIcon: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: "#F3E6F8",
+    justifyContent: "center",
+    alignItems: "center",
+    marginEnd: 12,
+  },
+  proFeatureTitle: {
+    fontSize: 16,
+  },
+  proActiveBox: {
+    marginTop: 6,
+    padding: 14,
+    borderRadius: 12,
+    backgroundColor: "#E8F5E9",
+    alignItems: "center",
+  },
+  proActiveText: {
+    color: "#2E7D32",
+    fontSize: 16,
+  },
+  proUnavailable: {
+    color: "#757575",
     fontSize: 13,
     textAlign: "center",
-    marginTop: 4,
+    marginTop: 8,
   },
-  tipButtonsRow: {
+  proRestore: {
+    alignSelf: "center",
+    marginTop: 14,
+  },
+  proRestoreText: {
+    color: PURPLE,
+    textDecorationLine: "underline",
+  },
+  headerProButton: {
+    position: "absolute",
+    end: 52,
     flexDirection: "row",
-    justifyContent: "center",
-    marginTop: 12,
-  },
-  tipButton: {
-    flex: 1,
     alignItems: "center",
-    marginHorizontal: 4,
+    backgroundColor: "white",
+    borderRadius: 14,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+  },
+  headerProButtonActive: {
+    backgroundColor: "rgba(255, 255, 255, 0.22)",
+  },
+  headerProText: {
+    color: PURPLE,
+    fontSize: 13,
+    fontWeight: "bold",
+    marginStart: 4,
+  },
+  sheetOverlay: {
+    flex: 1,
+    backgroundColor: "rgba(0, 0, 0, 0.5)",
+  },
+  sheet: {
+    width: "100%",
+    maxWidth: CONTENT_MAX_WIDTH,
+    alignSelf: "center",
+    backgroundColor: "white",
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    paddingHorizontal: 16,
+    maxHeight: "88%",
+    minHeight: "60%",
+  },
+  sheetHandle: {
+    alignSelf: "center",
+    width: 40,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: "#E0E0E0",
+    marginTop: 8,
+    marginBottom: 6,
+  },
+  sheetHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingVertical: 6,
+  },
+  sheetTitle: {
+    fontSize: 20,
+    color: PURPLE,
+  },
+  sheetHint: {
+    color: "#757575",
+    fontSize: 13,
+    marginBottom: 4,
+  },
+  sheetSection: {
+    color: "#757575",
+    fontSize: 13,
+    marginTop: 14,
+    marginBottom: 8,
+  },
+  searchBox: {
+    flexDirection: "row",
+    alignItems: "center",
+    height: 46,
+    marginTop: 8,
+    paddingHorizontal: 12,
+    borderRadius: 23,
+    backgroundColor: "#F3EEF5",
+  },
+  searchInput: {
+    flex: 1,
+    minWidth: 0,
+    height: "100%",
+    marginHorizontal: 8,
+    fontFamily: "Varela",
+    fontSize: 16,
+    color: "#2B2B2B",
+  },
+  popularGrid: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    marginHorizontal: -4,
+  },
+  popularCell: {
+    width: "33.33%",
+    padding: 4,
+  },
+  popularChip: {
+    alignItems: "center",
     paddingVertical: 10,
+    borderRadius: 14,
+    borderWidth: 1.5,
+    borderColor: "#EEE6F1",
+    backgroundColor: "#FBF8FC",
+  },
+  popularChipActive: {
+    borderColor: PURPLE,
+    backgroundColor: "#F3E6F8",
+  },
+  popularFlag: {
+    fontSize: 24,
+  },
+  popularCode: {
+    fontSize: 15,
+    marginTop: 2,
+  },
+  popularCodeActive: {
+    color: PURPLE,
+  },
+  popularSymbol: {
+    color: "#9E9E9E",
+    fontSize: 12,
+  },
+  currencyList: {
+    flexGrow: 0,
+    flexShrink: 1,
+  },
+  currencyRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingVertical: 10,
+    paddingHorizontal: 10,
+    borderRadius: 12,
+  },
+  currencyRowActive: {
+    backgroundColor: "#F3E6F8",
+  },
+  currencyFlag: {
+    fontSize: 26,
+    marginEnd: 12,
+  },
+  currencyName: {
+    fontSize: 15,
+  },
+  currencyCode: {
+    color: "#9E9E9E",
+    fontSize: 12,
+    marginTop: 1,
+  },
+  currencySymbol: {
+    color: "#757575",
+    fontSize: 15,
+    marginStart: 8,
+  },
+  currencyCheck: {
+    marginStart: 10,
+  },
+  ratesAttribution: {
+    color: "#9E9E9E",
+    fontSize: 11,
+    textAlign: "center",
+    marginTop: 8,
+    textDecorationLine: "underline",
+  },
+  currencyButton: {
+    height: 48,
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: 10,
+    marginEnd: 8,
     borderRadius: 12,
     borderWidth: 1,
-    borderColor: PURPLE,
-    backgroundColor: "white",
+    borderColor: "#CECECE",
+    backgroundColor: "#FBF6FC",
   },
-  tipButtonDisabled: {
-    opacity: 0.5,
+  currencyButtonFlag: {
+    fontSize: 18,
+    marginEnd: 6,
   },
-  tipButtonIcon: {
-    fontSize: 20,
-  },
-  tipButtonPrice: {
-    marginTop: 4,
-    fontSize: 14,
+  currencyButtonText: {
     color: PURPLE,
+    fontSize: 14,
+    marginEnd: 4,
+  },
+  conversionHint: {
+    color: PURPLE,
+    fontSize: 12,
+    marginTop: 6,
+  },
+  resultsClose: {
+    position: "absolute",
+    top: 10,
+    end: 10,
+    zIndex: 2,
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: "#F2F2F2",
+    justifyContent: "center",
+    alignItems: "center",
   },
 });
