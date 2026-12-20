@@ -81,7 +81,7 @@ export function buildReportHtml({
 
   const perShareBox = results.customSplits
     ? ""
-    : `<div class="stat pink"><div class="label">${escapeHtml(
+    : `<div class="stat"><div class="label">${escapeHtml(
         t(weighted ? "perShare" : "perFriend")
       )}</div><div class="value">${escapeHtml(formatMoney(results.perShare))}</div></div>`;
 
@@ -92,28 +92,27 @@ export function buildReportHtml({
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <style>
   * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-  body { font-family: -apple-system, Roboto, "Segoe UI", Arial, sans-serif; color: #2b2b2b; margin: 0; padding: 28px; font-size: 13px; }
-  .header { background: linear-gradient(90deg, #BD1865, #88209B); color: white; border-radius: 14px; padding: 18px 22px; }
-  .header h1 { margin: 0; font-size: 26px; letter-spacing: 1px; }
-  .header .sub { opacity: 0.9; margin-top: 4px; font-size: 14px; }
-  h2 { color: #88209B; font-size: 16px; margin: 26px 0 8px; }
-  .stats { display: flex; gap: 12px; margin-top: 18px; }
-  .stat { flex: 1; border-radius: 12px; padding: 12px 16px; background: #F3E6F8; }
-  .stat.pink { background: #FDE7F0; }
-  .stat .label { color: #757575; font-size: 12px; }
+  body { font-family: -apple-system, Roboto, "Segoe UI", Arial, sans-serif; color: #171717; margin: 0; padding: 28px; font-size: 13px; font-variant-numeric: tabular-nums; }
+  .header { border-bottom: 2px solid #88209B; padding: 0 0 16px; }
+  .header h1 { margin: 0; font-size: 24px; font-weight: 500; }
+  .header .sub { color: #525252; margin-top: 4px; font-size: 14px; }
+  h2 { color: #171717; font-size: 16px; font-weight: 500; margin: 24px 0 8px; }
+  .stats { display: flex; gap: 12px; margin-top: 20px; }
+  .stat { flex: 1; border-radius: 12px; padding: 12px 16px; background: #F4F4F5; }
+  .stat .label { color: #525252; font-size: 12px; }
   .stat .value { font-size: 22px; margin-top: 4px; }
   table { width: 100%; border-collapse: collapse; }
-  th { text-align: start; color: #757575; font-weight: normal; font-size: 12px; border-bottom: 1px solid #E0E0E0; padding: 6px 4px; }
-  td { padding: 7px 4px; border-bottom: 1px solid #F0F0F0; vertical-align: top; }
+  th { text-align: start; color: #737373; font-weight: normal; font-size: 12px; border-bottom: 1px solid rgba(23,23,23,0.16); padding: 8px 4px; }
+  td { padding: 8px 4px; border-bottom: 1px solid rgba(23,23,23,0.08); vertical-align: top; }
   .num { text-align: end; white-space: nowrap; }
-  .muted { color: #9E9E9E; font-size: 11px; }
-  .muted-row td { color: #9E9E9E; }
-  .positive { color: #2E7D32; }
-  .negative { color: #C62828; }
-  .transfer { display: flex; justify-content: space-between; align-items: center; background: #F7F2F9; border-radius: 10px; padding: 10px 14px; margin-bottom: 6px; font-size: 14px; }
-  .transfer-amount { color: #88209B; font-size: 16px; font-weight: bold; }
-  .footer { margin-top: 32px; text-align: center; color: #9E9E9E; font-size: 11px; }
-  .footer b { color: #88209B; }
+  .muted { color: #737373; font-size: 12px; }
+  .muted-row td { color: #737373; }
+  .positive { color: #16A34A; }
+  .negative { color: #DC2626; }
+  .transfer { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid rgba(23,23,23,0.08); padding: 12px 4px; font-size: 14px; }
+  .transfer-amount { color: #88209B; font-size: 16px; }
+  .footer { margin-top: 32px; text-align: center; color: #737373; font-size: 12px; }
+  .footer b { color: #88209B; font-weight: 500; }
 </style>
 </head>
 <body>

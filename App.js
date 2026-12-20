@@ -52,7 +52,6 @@ import * as StoreReview from "expo-store-review";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { I18n } from "i18n-js";
 import { Feather } from "@expo/vector-icons";
-import { LinearGradient } from "expo-linear-gradient";
 import { getLocales } from "expo-localization";
 import { useFonts } from "expo-font";
 import * as SplashScreen from "expo-splash-screen";
@@ -111,9 +110,29 @@ const CONTENT_MAX_WIDTH = 640;
 const moderateScale = (size, factor = 0.5) =>
   size + (horizontalScale(size) - size) * factor;
 
-const PURPLE = "#88209B";
-const DANGER = "#E53935";
-const GRADIENT = ["#BD1865", "#88209B"];
+// Design tokens. Surfaces, borders and text come from one neutral ramp; the
+// brand plum is the one accent, for primary actions, selection and the
+// amounts people pay each other.
+const C = {
+  page: "#F4F4F5",
+  card: "#FFFFFF",
+  raised: "#F4F4F5",
+  hairline: "rgba(23, 23, 23, 0.08)",
+  field: "rgba(23, 23, 23, 0.16)",
+  track: "#E5E5E5",
+  text: "#171717",
+  text2: "#525252",
+  muted: "#737373",
+  disabled: "#D4D4D4",
+  accent: "#88209B",
+  accentSoft: "#F6EEF8",
+  accentBorder: "rgba(136, 32, 155, 0.24)",
+  accentOnDark: "#E5B8EE",
+  danger: "#DC2626",
+  positive: "#16A34A",
+};
+// One easing curve for every transition in the app.
+const EASE = Easing.bezier(0.22, 1, 0.36, 1);
 
 let { languageCode, currencyCode: localeCurrencyCode } = getLocales()[0];
 if (languageCode === "iw") {
@@ -306,7 +325,7 @@ function useShake() {
     );
     translateX.setValue(0);
     Animated.sequence(
-      [10, -10, 8, -8, 4, 0].map((toValue) =>
+      [6, -6, 4, -4, 2, 0].map((toValue) =>
         Animated.timing(translateX, {
           toValue,
           duration: 50,
@@ -378,7 +397,7 @@ const AppInput = forwardRef(({ style, ...props }, ref) => (
   <TextInput
     ref={ref}
     allowFontScaling={false}
-    placeholderTextColor="#707070"
+    placeholderTextColor={C.muted}
     inputAccessoryViewID={
       Platform.OS === "ios" ? inputAccessoryViewID : undefined
     }
@@ -404,21 +423,21 @@ const animateNextLayout = () => {
   }
 };
 
-// Shrinks slightly while pressed and springs back, like a physical button.
+// Shrinks slightly while pressed, like a physical button.
 const PressScale = ({ onPress, style, innerStyle, disabled, children, ...props }) => {
   const scale = useRef(new Animated.Value(1)).current;
-  const springTo = (toValue) =>
-    Animated.spring(scale, {
+  const scaleTo = (toValue) =>
+    Animated.timing(scale, {
       toValue,
-      speed: 40,
-      bounciness: toValue === 1 ? 8 : 0,
+      duration: 120,
+      easing: EASE,
       useNativeDriver: true,
     }).start();
   return (
     <Pressable
       onPress={onPress}
-      onPressIn={() => springTo(0.95)}
-      onPressOut={() => springTo(1)}
+      onPressIn={() => scaleTo(0.97)}
+      onPressOut={() => scaleTo(1)}
       disabled={disabled}
       style={style}
       {...props}
@@ -431,15 +450,15 @@ const PressScale = ({ onPress, style, innerStyle, disabled, children, ...props }
 };
 
 // Fades and slides its content in when it first appears.
-const FadeIn = ({ delay = 0, from = 10, animate = true, style, children }) => {
+const FadeIn = ({ delay = 0, from = 8, animate = true, style, children }) => {
   const progress = useRef(new Animated.Value(animate ? 0 : 1)).current;
   useEffect(() => {
     if (!animate) return;
     Animated.timing(progress, {
       toValue: 1,
-      duration: 260,
+      duration: 300,
       delay,
-      easing: Easing.out(Easing.cubic),
+      easing: EASE,
       useNativeDriver: true,
     }).start();
   }, []);
@@ -479,9 +498,9 @@ const CountUp = ({ value, format, style, animate = true }) => {
     );
     Animated.timing(progress, {
       toValue: value,
-      duration: 700,
+      duration: 600,
       delay: 150,
-      easing: Easing.out(Easing.cubic),
+      easing: EASE,
       useNativeDriver: false,
     }).start(() => setShown(value));
     return () => {
@@ -492,92 +511,73 @@ const CountUp = ({ value, format, style, animate = true }) => {
   return <AppText style={style}>{format(shown)}</AppText>;
 };
 
-// Springs its content in from a smaller size.
-const PopIn = ({ animate = true, children }) => {
-  const scale = useRef(new Animated.Value(animate ? 0.5 : 1)).current;
-  useEffect(() => {
-    if (!animate) return;
-    Animated.spring(scale, {
-      toValue: 1,
-      friction: 5,
-      tension: 90,
-      useNativeDriver: true,
-    }).start();
-  }, []);
-  return (
-    <Animated.View style={{ transform: [{ scale }] }}>{children}</Animated.View>
-  );
-};
-
-const GradientButton = ({ title, icon, onPress, style, small, disabled }) => (
-  <PressScale onPress={onPress} style={style} disabled={disabled}>
-    <LinearGradient
-      colors={GRADIENT}
-      start={{ x: 0, y: 0 }}
-      end={{ x: 1, y: 0 }}
-      style={[styles.button, small && styles.buttonSmall, disabled && styles.disabled]}
-    >
-      {icon ? (
-        <Feather
-          name={icon}
-          size={small ? 16 : 18}
-          color="white"
-          style={title ? styles.buttonIcon : null}
-        />
-      ) : null}
-      {title ? (
-        <AppText
-          style={[styles.buttonText, small && styles.buttonTextSmall]}
-          numberOfLines={1}
-        >
-          {title}
-        </AppText>
-      ) : null}
-    </LinearGradient>
+// The one main action of a screen or dialog: solid plum.
+const PrimaryButton = ({ title, icon, onPress, style, small, disabled }) => (
+  <PressScale
+    onPress={onPress}
+    style={style}
+    disabled={disabled}
+    innerStyle={[
+      styles.button,
+      styles.primaryButton,
+      small && styles.buttonSmall,
+      disabled && styles.disabled,
+    ]}
+  >
+    {icon ? (
+      <Feather
+        name={icon}
+        size={small ? 16 : 18}
+        color={C.card}
+        style={title ? styles.buttonIcon : null}
+      />
+    ) : null}
+    {title ? (
+      <AppText
+        style={[styles.buttonText, styles.primaryButtonText, small && styles.buttonTextSmall]}
+        numberOfLines={1}
+      >
+        {title}
+      </AppText>
+    ) : null}
   </PressScale>
 );
 
-const OutlineButton = ({ title, icon, onPress, style, small, danger }) => {
-  const color = danger ? DANGER : PURPLE;
-  return (
-    <PressScale
-      onPress={onPress}
-      style={style}
-      innerStyle={[
-        styles.button,
-        styles.outlineButton,
-        small && styles.buttonSmall,
-        danger && styles.dangerButton,
-      ]}
-    >
-      {icon ? (
-        <Feather
-          name={icon}
-          size={small ? 16 : 18}
-          color={color}
-          style={title ? styles.buttonIcon : null}
-        />
-      ) : null}
-      {title ? (
-        <AppText
-          style={[
-            styles.buttonText,
-            styles.outlineButtonText,
-            { color },
-            small && styles.buttonTextSmall,
-          ]}
-          numberOfLines={1}
-        >
-          {title}
-        </AppText>
-      ) : null}
-    </PressScale>
-  );
-};
+// Every other action: a quiet neutral surface with a hairline.
+const SecondaryButton = ({ title, icon, onPress, style, small, danger }) => (
+  <PressScale
+    onPress={onPress}
+    style={style}
+    innerStyle={[styles.button, styles.secondaryButton, small && styles.buttonSmall]}
+  >
+    {icon ? (
+      <Feather
+        name={icon}
+        size={small ? 16 : 18}
+        color={danger ? C.danger : C.text2}
+        style={title ? styles.buttonIcon : null}
+      />
+    ) : null}
+    {title ? (
+      <AppText
+        style={[
+          styles.buttonText,
+          danger && { color: C.danger },
+          small && styles.buttonTextSmall,
+        ]}
+        numberOfLines={1}
+      >
+        {title}
+      </AppText>
+    ) : null}
+  </PressScale>
+);
 
 const ToolbarButton = ({ icon, label, onPress }) => (
   <TouchableOpacity onPress={onPress} style={styles.toolbarButton}>
-    <Feather name={icon} size={22} color={PURPLE} />
+    <View style={styles.toolbarIcon}>
+      <Feather name={icon} size={20} color={C.text2} />
+    </View>
     <AppText style={styles.toolbarButtonText} numberOfLines={2}>
       {label}
     </AppText>
@@ -585,25 +585,26 @@ const ToolbarButton = ({ icon, label, onPress }) => (
 );
 
 // Each friend gets their own color (picked from their name, so it is the same
-// on every screen) and their initials.
-const AVATAR_GRADIENTS = [
-  ["#BD1865", "#88209B"],
-  ["#FF7043", "#E64A19"],
-  ["#26A69A", "#00796B"],
-  ["#42A5F5", "#3949AB"],
-  ["#AB47BC", "#6A1B9A"],
-  ["#66BB6A", "#2E7D32"],
-  ["#FFA726", "#EF6C00"],
-  ["#EC407A", "#AD1457"],
-  ["#5C6BC0", "#283593"],
-  ["#8D6E63", "#5D4037"],
+// on every screen) and their initials. The avatars are the one place with many
+// colors, and each color means a person. All keep white initials readable.
+const AVATAR_COLORS = [
+  "#88209B",
+  "#B4532A",
+  "#0F766E",
+  "#1D4ED8",
+  "#15803D",
+  "#B45309",
+  "#BE185D",
+  "#4338CA",
+  "#57534E",
+  "#0E7490",
 ];
-const avatarGradient = (name = "") => {
+const avatarColor = (name = "") => {
   let hash = 0;
   for (const char of name.toLocaleLowerCase()) {
     hash = (hash * 31 + char.codePointAt(0)) | 0;
   }
-  return AVATAR_GRADIENTS[Math.abs(hash) % AVATAR_GRADIENTS.length];
+  return AVATAR_COLORS[Math.abs(hash) % AVATAR_COLORS.length];
 };
 const initials = (name = "") => {
   const words = name.trim().split(/\s+/).filter(Boolean);
@@ -615,13 +616,15 @@ const initials = (name = "") => {
 };
 
 const Avatar = ({ name, size = 32 }) => (
-  <LinearGradient
-    colors={avatarGradient(name)}
-    start={{ x: 0, y: 0 }}
-    end={{ x: 1, y: 1 }}
+  <View
     style={[
       styles.avatar,
-      { width: size, height: size, borderRadius: size / 2 },
+      {
+        width: size,
+        height: size,
+        borderRadius: size / 2,
+        backgroundColor: avatarColor(name),
+      },
     ]}
   >
     <Text
@@ -630,7 +633,7 @@ const Avatar = ({ name, size = 32 }) => (
     >
       {initials(name)}
     </Text>
-  </LinearGradient>
+  </View>
 );
 
 const CardHeader = ({ title, description }) => (
@@ -683,7 +686,7 @@ const LanguagePickerModal = ({ visible, selected, onSelect, onClose }) => {
           <View style={styles.sheetHeader}>
             <AppText style={styles.sheetTitle}>{i18n.t("languageTitle")}</AppText>
             <TouchableOpacity onPress={onClose} hitSlop={10}>
-              <Feather name="x" size={24} color="#616161" />
+              <Feather name="x" size={22} color={C.text2} />
             </TouchableOpacity>
           </View>
           <ScrollView style={styles.currencyList}>
@@ -698,8 +701,8 @@ const LanguagePickerModal = ({ visible, selected, onSelect, onClose }) => {
                 >
                   <Feather
                     name={option.code === "system" ? "smartphone" : "globe"}
-                    size={20}
-                    color={active ? PURPLE : "#9E9E9E"}
+                    size={18}
+                    color={active ? C.accent : C.muted}
                     style={styles.languageIcon}
                   />
                   <View style={styles.flex}>
@@ -713,7 +716,7 @@ const LanguagePickerModal = ({ visible, selected, onSelect, onClose }) => {
                     ) : null}
                   </View>
                   {active ? (
-                    <Feather name="check-circle" size={20} color={PURPLE} />
+                    <Feather name="check" size={18} color={C.accent} />
                   ) : null}
                 </TouchableOpacity>
               );
@@ -725,180 +728,45 @@ const LanguagePickerModal = ({ visible, selected, onSelect, onClose }) => {
   );
 };
 
-// The opening animation. It starts exactly like the native splash screen
-// (the logo on white), then the logo bounces, a purple circle opens out from
-// it, the letters of JUBA drop in, and it all fades to reveal the app.
-const INTRO_LETTERS = ["J", "U", "B", "A"];
+// The opening. It starts exactly like the native splash screen (the logo on
+// white) and fades into the app.
 const LaunchIntro = ({ onDone }) => {
-  const logo = useRef(new Animated.Value(0)).current;
-  const circle = useRef(new Animated.Value(0)).current;
-  const letters = useRef(INTRO_LETTERS.map(() => new Animated.Value(0))).current;
   const fade = useRef(new Animated.Value(1)).current;
   useEffect(() => {
-    let animation = null;
-    let cancelled = false;
-    AccessibilityInfo.isReduceMotionEnabled()
-      .catch(() => false)
-      .then((reduceMotion) => {
-        if (cancelled) return;
-        if (reduceMotion) {
-          animation = Animated.timing(fade, {
-            toValue: 0,
-            duration: 200,
-            useNativeDriver: true,
-          });
-        } else {
-          animation = Animated.sequence([
-            Animated.parallel([
-              Animated.spring(logo, {
-                toValue: 1,
-                friction: 4,
-                tension: 70,
-                useNativeDriver: true,
-              }),
-              Animated.timing(circle, {
-                toValue: 1,
-                duration: 480,
-                delay: 180,
-                easing: Easing.out(Easing.cubic),
-                useNativeDriver: true,
-              }),
-              Animated.stagger(
-                70,
-                letters.map((letter) =>
-                  Animated.spring(letter, {
-                    toValue: 1,
-                    friction: 5,
-                    tension: 90,
-                    delay: 300,
-                    useNativeDriver: true,
-                  })
-                )
-              ),
-            ]),
-            Animated.timing(fade, {
-              toValue: 0,
-              duration: 280,
-              easing: Easing.in(Easing.quad),
-              useNativeDriver: true,
-            }),
-          ]);
-        }
-        animation.start(() => onDone());
-      });
-    return () => {
-      cancelled = true;
-      animation?.stop();
-    };
+    const animation = Animated.timing(fade, {
+      toValue: 0,
+      duration: 300,
+      delay: 200,
+      easing: EASE,
+      useNativeDriver: true,
+    });
+    animation.start(({ finished }) => {
+      if (finished) onDone();
+    });
+    return () => animation.stop();
   }, []);
-  const circleSize = longSide * 2.4;
   return (
-    <Animated.View
-      pointerEvents="none"
-      style={[
-        styles.intro,
-        {
-          opacity: fade,
-          transform: [
-            {
-              scale: fade.interpolate({ inputRange: [0, 1], outputRange: [1.08, 1] }),
-            },
-          ],
-        },
-      ]}
-    >
-      <Animated.View
-        style={{
-          position: "absolute",
-          width: circleSize,
-          height: circleSize,
-          borderRadius: circleSize / 2,
-          overflow: "hidden",
-          transform: [{ scale: circle }],
-        }}
-      >
-        <LinearGradient
-          colors={GRADIENT}
-          start={{ x: 0.2, y: 0.2 }}
-          end={{ x: 0.8, y: 0.8 }}
-          style={styles.flex}
-        />
-      </Animated.View>
-      <Animated.View
-        style={[
-          styles.introLogo,
-          {
-            transform: [
-              {
-                scale: logo.interpolate({
-                  inputRange: [0, 0.5, 1],
-                  outputRange: [1, 1.3, 1],
-                }),
-              },
-              {
-                rotate: logo.interpolate({
-                  inputRange: [0, 0.5, 1],
-                  outputRange: ["0deg", "-12deg", "0deg"],
-                }),
-              },
-            ],
-          },
-        ]}
-      >
-        <Image
-          source={require("./assets/icon-apple.png")}
-          style={styles.introLogoImage}
-        />
-      </Animated.View>
-      <View style={styles.introLetters}>
-        {INTRO_LETTERS.map((char, index) => (
-          <Animated.Text
-            key={char}
-            allowFontScaling={false}
-            style={[
-              styles.introLetter,
-              {
-                opacity: letters[index],
-                transform: [
-                  {
-                    translateY: letters[index].interpolate({
-                      inputRange: [0, 1],
-                      outputRange: [-40, 0],
-                    }),
-                  },
-                  {
-                    scale: letters[index].interpolate({
-                      inputRange: [0, 1],
-                      outputRange: [0.4, 1],
-                    }),
-                  },
-                ],
-              },
-            ]}
-          >
-            {char}
-          </Animated.Text>
-        ))}
-      </View>
+    <Animated.View pointerEvents="none" style={[styles.intro, { opacity: fade }]}>
+      <Image
+        source={require("./assets/icon-apple.png")}
+        style={styles.introLogoImage}
+      />
     </Animated.View>
   );
 };
 
-// A small "PRO" tag next to features that need Pro.
+// A small quiet "Pro" tag next to features that need Pro.
 const ProBadge = () => (
   <View style={styles.proBadge}>
-    <Feather name="lock" size={10} color="white" />
-    <AppText style={styles.proBadgeText}>PRO</AppText>
+    <Feather name="lock" size={12} color={C.text2} />
+    <AppText style={styles.proBadgeText}>Pro</AppText>
   </View>
 );
 
 // Invites free users to Pro under the results. Hidden until the store returns
 // the product, so it never offers something that can't be bought.
 const ProCard = ({ price, onPress }) => (
-  <FadeIn delay={600} style={styles.proPromo}>
-    <View style={styles.proPromoIcon}>
-      <Feather name="star" size={20} color="white" />
-    </View>
+  <FadeIn delay={400} style={styles.proPromo}>
     <View style={styles.flex}>
       <AppText style={styles.proPromoTitle}>
         {RTL_MARK + i18n.t("proCardTitle")}
@@ -907,7 +775,7 @@ const ProCard = ({ price, onPress }) => (
         {RTL_MARK + i18n.t("proCardDesc", { price })}
       </AppText>
     </View>
-    <GradientButton small title={i18n.t("proCardButton")} onPress={onPress} />
+    <SecondaryButton small title={i18n.t("proCardButton")} onPress={onPress} />
   </FadeIn>
 );
 
@@ -933,39 +801,36 @@ const ProModal = ({
     <View style={styles.modalOverlay}>
       {visible ? (
         <View style={styles.proSheet}>
-          <LinearGradient
-            colors={GRADIENT}
-            start={{ x: 0, y: 0 }}
-            end={{ x: 1, y: 1 }}
-            style={styles.proHeader}
-          >
+          <View style={styles.proHeader}>
             <TouchableOpacity
               onPress={onClose}
               hitSlop={12}
               style={styles.proClose}
             >
-              <Feather name="x" size={24} color="white" />
+              <Feather name="x" size={22} color={C.text2} />
             </TouchableOpacity>
-            <PopIn>
-              <View style={styles.proStar}>
-                <Feather name="star" size={30} color={PURPLE} />
-              </View>
-            </PopIn>
+            <Image
+              source={require("./assets/icon-apple.png")}
+              style={styles.proLogo}
+            />
             <AppText style={styles.proTitle}>{i18n.t("proTitle")}</AppText>
             <AppText style={styles.proSubtitle}>
               {i18n.t(isPro ? "proActiveDesc" : "proSubtitle")}
             </AppText>
-          </LinearGradient>
+          </View>
           <ScrollView contentContainerStyle={styles.proBody}>
             {PRO_FEATURES.map((feature, index) => (
               <FadeIn
                 key={feature.icon}
-                delay={120 + index * 70}
+                delay={80 + index * 50}
                 style={styles.proFeature}
               >
-                <View style={styles.proFeatureIcon}>
-                  <Feather name={feature.icon} size={20} color={PURPLE} />
-                </View>
+                <Feather
+                  name={feature.icon}
+                  size={20}
+                  color={C.text2}
+                  style={styles.proFeatureIcon}
+                />
                 <View style={styles.flex}>
                   <AppText style={styles.proFeatureTitle}>
                     {i18n.t(feature.title)}
@@ -975,20 +840,20 @@ const ProModal = ({
                   </AppText>
                 </View>
                 {isPro ? (
-                  <Feather name="check-circle" size={20} color="#2E7D32" />
+                  <Feather name="check" size={18} color={C.positive} />
                 ) : null}
               </FadeIn>
             ))}
             {isPro ? (
               <View style={styles.proActiveBox}>
+                <Feather name="check" size={18} color={C.positive} />
                 <AppText style={styles.proActiveText}>
                   {i18n.t("proActive")}
                 </AppText>
               </View>
             ) : (
               <>
-                <GradientButton
-                  icon="star"
+                <PrimaryButton
                   title={
                     price
                       ? i18n.t("proBuyButton", { price })
@@ -1004,7 +869,7 @@ const ProModal = ({
                   </AppText>
                 )}
                 {canWatchAd ? (
-                  <OutlineButton
+                  <SecondaryButton
                     small
                     icon="play-circle"
                     title={i18n.t("proWatchAd")}
@@ -1109,17 +974,17 @@ const CurrencyPickerModal = ({
           <View style={styles.sheetHeader}>
             <AppText style={styles.sheetTitle}>{title}</AppText>
             <TouchableOpacity onPress={close} hitSlop={10}>
-              <Feather name="x" size={24} color="#616161" />
+              <Feather name="x" size={22} color={C.text2} />
             </TouchableOpacity>
           </View>
           {hint ? <AppText style={styles.sheetHint}>{hint}</AppText> : null}
           <View style={styles.searchBox}>
-            <Feather name="search" size={18} color="#9E9E9E" />
+            <Feather name="search" size={18} color={C.muted} />
             <TextInput
               value={query}
               onChangeText={setQuery}
               placeholder={i18n.t("searchCurrency")}
-              placeholderTextColor="#9E9E9E"
+              placeholderTextColor={C.muted}
               allowFontScaling={false}
               maxLength={25}
               autoCorrect={false}
@@ -1127,7 +992,7 @@ const CurrencyPickerModal = ({
             />
             {query ? (
               <TouchableOpacity onPress={() => setQuery("")} hitSlop={10}>
-                <Feather name="x-circle" size={18} color="#9E9E9E" />
+                <Feather name="x-circle" size={18} color={C.muted} />
               </TouchableOpacity>
             ) : null}
           </View>
@@ -1198,9 +1063,9 @@ const CurrencyPickerModal = ({
                   <AppText style={styles.currencySymbol}>{item.symbol}</AppText>
                   {active ? (
                     <Feather
-                      name="check-circle"
-                      size={20}
-                      color={PURPLE}
+                      name="check"
+                      size={18}
+                      color={C.accent}
                       style={styles.currencyCheck}
                     />
                   ) : null}
@@ -1255,15 +1120,16 @@ const ToastView = ({ toast, bottom }) =>
     </Animated.View>
   ) : null;
 
-// The line between two steps fills with color when the step is reached.
+// The line between two steps fills with color when the step is reached. It
+// grows from the earlier step's side, which is the right side in RTL.
 const StepLine = ({ filled }) => {
   const progress = useRef(new Animated.Value(filled ? 1 : 0)).current;
   useEffect(() => {
     Animated.timing(progress, {
       toValue: filled ? 1 : 0,
-      duration: 350,
-      easing: Easing.out(Easing.cubic),
-      useNativeDriver: false,
+      duration: 300,
+      easing: EASE,
+      useNativeDriver: true,
     }).start();
   }, [filled]);
   return (
@@ -1272,10 +1138,8 @@ const StepLine = ({ filled }) => {
         style={[
           styles.stepLineFill,
           {
-            width: progress.interpolate({
-              inputRange: [0, 1],
-              outputRange: ["0%", "100%"],
-            }),
+            transformOrigin: isRTL ? "right" : "left",
+            transform: [{ scaleX: progress }],
           },
         ]}
       />
@@ -1283,38 +1147,22 @@ const StepLine = ({ filled }) => {
   );
 };
 
-// The active step's circle pops in when it becomes active.
-const StepCircle = ({ active, done, number }) => {
-  const scale = useRef(new Animated.Value(1)).current;
-  useEffect(() => {
-    if (!active) return;
-    scale.setValue(0.6);
-    Animated.spring(scale, {
-      toValue: 1,
-      friction: 4,
-      tension: 120,
-      useNativeDriver: true,
-    }).start();
-  }, [active]);
-  if (!active && !done) {
-    return (
-      <View style={[styles.stepCircle, styles.stepCircleInactive]}>
-        <AppText style={styles.stepNumber}>{number}</AppText>
-      </View>
-    );
-  }
-  return (
-    <Animated.View style={{ transform: [{ scale }] }}>
-      <LinearGradient colors={GRADIENT} style={styles.stepCircle}>
-        {done ? (
-          <Feather name="check" size={16} color="white" />
-        ) : (
-          <AppText style={styles.stepNumberActive}>{number}</AppText>
-        )}
-      </LinearGradient>
-    </Animated.View>
-  );
-};
+const StepCircle = ({ active, done, number }) => (
+  <View
+    style={[
+      styles.stepCircle,
+      active || done ? styles.stepCircleActive : styles.stepCircleInactive,
+    ]}
+  >
+    {done ? (
+      <Feather name="check" size={16} color={C.card} />
+    ) : (
+      <AppText style={active ? styles.stepNumberActive : styles.stepNumber}>
+        {number}
+      </AppText>
+    )}
+  </View>
+);
 
 // Slides a wizard step in from the side it comes from.
 const StepTransition = ({ direction, children }) => {
@@ -1322,13 +1170,13 @@ const StepTransition = ({ direction, children }) => {
   useEffect(() => {
     Animated.timing(progress, {
       toValue: 1,
-      duration: 280,
-      easing: Easing.out(Easing.cubic),
+      duration: 300,
+      easing: EASE,
       useNativeDriver: true,
     }).start();
   }, []);
   // Forward comes from the end side: the right in LTR, the left in RTL.
-  const offset = direction * (isRTL ? -40 : 40);
+  const offset = direction * (isRTL ? -16 : 16);
   return (
     <Animated.View
       style={{
@@ -1419,12 +1267,12 @@ const SaveListModal = ({
         </Animated.View>
         <ErrorText message={error} />
         <View style={styles.dialogButtonsRow}>
-          <OutlineButton
+          <SecondaryButton
             title={i18n.t("cancelButton")}
             onPress={onClose}
             style={styles.flexButton}
           />
-          <GradientButton
+          <PrimaryButton
             icon="save"
             title={i18n.t("saveButton")}
             onPress={onSave}
@@ -1454,7 +1302,7 @@ const SplitChips = ({ friends, selectedIds, onToggle }) => (
           <Feather
             name={selected ? "check-square" : "square"}
             size={16}
-            color={selected ? PURPLE : "#9E9E9E"}
+            color={selected ? C.accent : C.muted}
           />
           <AppText style={styles.splitChipText} numberOfLines={1}>
             {friend.name}
@@ -1506,10 +1354,13 @@ const ExpenseEditorModal = ({
                     onPress={() => onChange({ payerId: friend.id })}
                     style={[
                       styles.chip,
-                      selected ? styles.splitChipSelected : styles.chipUnselected,
+                      selected ? styles.chipSelected : styles.chipUnselected,
                     ]}
                   >
-                    <AppText style={styles.chipText} numberOfLines={1}>
+                    <AppText
+                      style={[styles.chipText, selected && styles.chipTextSelected]}
+                      numberOfLines={1}
+                    >
                       {friend.name}
                     </AppText>
                   </TouchableOpacity>
@@ -1533,7 +1384,7 @@ const ExpenseEditorModal = ({
                 placeholder={i18n.t("expenseDescriptionPlaceholder")}
                 maxLength={40}
                 returnKeyType="done"
-                style={[styles.inputBelow, isRTL ? styles.inputRTL : null]}
+                style={isRTL ? styles.inputRTL : null}
               />
             </View>
             <View style={[styles.editorSectionHeader, styles.editorSectionLabel]}>
@@ -1555,14 +1406,14 @@ const ExpenseEditorModal = ({
               />
             </View>
             <View style={styles.selectionButtonsRow}>
-              <OutlineButton
+              <SecondaryButton
                 small
                 icon={isPro ? "check-square" : "lock"}
                 title={i18n.t("selectAll")}
                 onPress={isPro ? onSelectAll : onLockedSplit}
                 style={styles.flexButton}
               />
-              <OutlineButton
+              <SecondaryButton
                 small
                 icon="trash-2"
                 title={i18n.t("deleteButton")}
@@ -1574,12 +1425,12 @@ const ExpenseEditorModal = ({
             <ErrorText message={error} />
           </ScrollView>
           <View style={styles.dialogButtonsRow}>
-            <OutlineButton
+            <SecondaryButton
               title={i18n.t("cancelButton")}
               onPress={onClose}
               style={styles.flexButton}
             />
-            <GradientButton
+            <PrimaryButton
               icon="check"
               title={i18n.t("saveButton")}
               onPress={onSave}
@@ -1612,13 +1463,10 @@ const ResultsContent = ({
   const showParts = weighted || results.customSplits;
   return (
     <>
-      <PopIn animate={animate}>
-        <Image
-          source={require("./assets/juba-spend.png")}
-          style={styles.resultsImage}
-          resizeMode="contain"
-        />
-      </PopIn>
+      <Image
+        source={require("./assets/icon-apple.png")}
+        style={styles.resultsLogo}
+      />
       <AppText style={styles.resultsTitle}>
         {i18n.t("resultsTitle")}
       </AppText>
@@ -1626,7 +1474,7 @@ const ResultsContent = ({
         {[listName, new Date().toLocaleDateString()].filter(Boolean).join(" · ")}
       </AppText>
       <View style={styles.statsRow}>
-        <View style={[styles.statBox, styles.statBoxTotal]}>
+        <View style={styles.statBox}>
           <AppText style={styles.statLabel}>
             {i18n.t("totalExpenses")}
           </AppText>
@@ -1638,7 +1486,7 @@ const ResultsContent = ({
           />
         </View>
         {results.customSplits ? null : (
-          <View style={[styles.statBox, styles.statBoxPerFriend]}>
+          <View style={styles.statBox}>
             <AppText style={styles.statLabel}>
               {i18n.t(weighted ? "perShare" : "perFriend")}
             </AppText>
@@ -1658,15 +1506,9 @@ const ResultsContent = ({
       {friends.map((friend) => {
         const selected = selectedIds.includes(friend.id);
         return (
-          <View
-            key={friend.id}
-            style={[
-              styles.breakdownRow,
-              !selected && styles.breakdownRowMuted,
-            ]}
-          >
+          <View key={friend.id} style={styles.breakdownRow}>
             <View style={!selected && styles.mutedAvatar}>
-              <Avatar name={friend.name} size={24} />
+              <Avatar name={friend.name} size={28} />
             </View>
             <View style={styles.breakdownName}>
               <AppText
@@ -1697,7 +1539,7 @@ const ResultsContent = ({
         );
       })}
 
-      <View style={styles.divider} />
+      <View style={styles.sectionGap} />
       <AppText style={styles.sectionTitle}>{i18n.t("repayments")}</AppText>
       {results.transfers.length === 0 ? (
         <AppText style={styles.emptyText}>
@@ -1713,7 +1555,7 @@ const ResultsContent = ({
             style={styles.transferRow}
           >
             <View style={styles.transferPerson}>
-              <Avatar name={transfer.from} size={30} />
+              <Avatar name={transfer.from} size={32} />
               <AppText style={styles.transferName} numberOfLines={2}>
                 {transfer.from}
               </AppText>
@@ -1724,12 +1566,12 @@ const ResultsContent = ({
               </AppText>
               <Feather
                 name={isRTL ? "arrow-left" : "arrow-right"}
-                size={22}
-                color={PURPLE}
+                size={18}
+                color={C.muted}
               />
             </View>
             <View style={styles.transferPerson}>
-              <Avatar name={transfer.to} size={30} />
+              <Avatar name={transfer.to} size={32} />
               <AppText style={styles.transferName} numberOfLines={2}>
                 {transfer.to}
               </AppText>
@@ -1744,14 +1586,28 @@ const ResultsContent = ({
   );
 };
 
+// The torn bottom edge of a receipt, under the results slip. It is the one
+// place this detail appears: in the results window and in the shared image.
+const TOOTH = 12;
+const ReceiptEdge = () => {
+  const [width, setWidth] = useState(0);
+  // One extra tooth so the row overflows evenly on both sides.
+  const teeth = width ? Math.ceil(width / TOOTH) + 1 : 0;
+  return (
+    <View
+      style={styles.receiptEdge}
+      onLayout={(event) => setWidth(event.nativeEvent.layout.width)}
+    >
+      {Array.from({ length: teeth }, (_, index) => (
+        <View key={index} style={styles.receiptTooth} />
+      ))}
+    </View>
+  );
+};
+
 // Branding at the bottom of the shared image, so every share advertises JUBA.
 const ShareFooter = () => (
-  <LinearGradient
-    colors={GRADIENT}
-    start={{ x: 0, y: 0 }}
-    end={{ x: 1, y: 0 }}
-    style={styles.shareFooter}
-  >
+  <View style={styles.shareFooter}>
     <Image
       source={require("./assets/icon-apple.png")}
       style={styles.shareFooterIcon}
@@ -1764,7 +1620,7 @@ const ShareFooter = () => (
         {i18n.t("shareImageCta")}
       </AppText>
     </View>
-  </LinearGradient>
+  </View>
 );
 
 function Main() {
@@ -2958,7 +2814,7 @@ function Main() {
           onSubmitEditing={addFriend}
           style={inputDirectionStyle}
         />
-        <GradientButton
+        <PrimaryButton
           small
           icon="plus"
           title={i18n.t("addButton")}
@@ -2969,9 +2825,7 @@ function Main() {
       <ErrorText message={friendError} />
       {friends.length === 0 ? (
         <FadeIn style={styles.emptyState}>
-          <View style={styles.emptyStateIcon}>
-            <Feather name="users" size={30} color={PURPLE} />
-          </View>
+          <Feather name="users" size={28} color={C.muted} />
           <AppText style={styles.emptyText}>{i18n.t("noFriendsYet")}</AppText>
         </FadeIn>
       ) : (
@@ -2985,7 +2839,7 @@ function Main() {
               onPress={() => removeFriend(friend)}
               hitSlop={8}
             >
-              <Feather name="x-circle" size={24} color="#BDBDBD" />
+              <Feather name="x" size={20} color={C.muted} />
             </TouchableOpacity>
           </FadeIn>
         ))
@@ -3019,15 +2873,14 @@ function Main() {
                 setExpenseError("");
               }}
             >
-              {selected ? (
-                <LinearGradient colors={GRADIENT} style={styles.chip}>
-                  {chipContent}
-                </LinearGradient>
-              ) : (
-                <View style={[styles.chip, styles.chipUnselected]}>
-                  {chipContent}
-                </View>
-              )}
+              <View
+                style={[
+                  styles.chip,
+                  selected ? styles.chipSelected : styles.chipUnselected,
+                ]}
+              >
+                {chipContent}
+              </View>
             </TouchableOpacity>
           );
         })}
@@ -3046,8 +2899,8 @@ function Main() {
           </AppText>
           <Feather
             name={isPro ? "chevron-down" : "lock"}
-            size={isPro ? 16 : 12}
-            color={PURPLE}
+            size={14}
+            color={C.muted}
           />
         </TouchableOpacity>
         <AppInput
@@ -3074,7 +2927,7 @@ function Main() {
           returnKeyType="done"
           submitBehavior="blurAndSubmit"
           onSubmitEditing={addExpense}
-          style={[styles.inputBelow, inputDirectionStyle]}
+          style={inputDirectionStyle}
         />
       </View>
       {expenseCurrency && expenseCurrency !== currencyCode ? (
@@ -3087,15 +2940,15 @@ function Main() {
         hitSlop={6}
         style={styles.splitToggle}
       >
-        <Feather name="users" size={16} color={PURPLE} />
+        <Feather name="users" size={16} color={C.text2} />
         <AppText style={styles.splitToggleText} numberOfLines={2}>
           {i18n.t("splitAdvanced")}
         </AppText>
         {isPro ? (
           <Feather
             name={splitOpen ? "chevron-up" : "chevron-down"}
-            size={18}
-            color={PURPLE}
+            size={16}
+            color={C.text2}
           />
         ) : (
           <ProBadge />
@@ -3115,7 +2968,7 @@ function Main() {
         </View>
       ) : null}
       <ErrorText message={expenseError} />
-      <GradientButton
+      <PrimaryButton
         icon="plus"
         title={i18n.t("addExpenseButton")}
         onPress={addExpense}
@@ -3125,7 +2978,7 @@ function Main() {
       {friends.map((friend) => (
         <View key={friend.id} style={styles.expenseGroup}>
           <View style={styles.expenseGroupHeader}>
-            <Avatar name={friend.name} size={26} />
+            <Avatar name={friend.name} size={28} />
             <AppText style={styles.expenseGroupName} numberOfLines={1}>
               {friend.name}
             </AppText>
@@ -3154,7 +3007,7 @@ function Main() {
                   <Feather
                     name={splitWith ? "users" : "tag"}
                     size={16}
-                    color="#BD1865"
+                    color={C.muted}
                   />
                   <View style={styles.expenseDescription}>
                     <AppText numberOfLines={1}>
@@ -3185,7 +3038,7 @@ function Main() {
                     onPress={() => removeExpense(friend.id, expense.id)}
                     hitSlop={8}
                   >
-                    <Feather name="trash-2" size={18} color={DANGER} />
+                    <Feather name="trash-2" size={18} color={C.muted} />
                   </TouchableOpacity>
                 </TouchableOpacity>
                 </FadeIn>
@@ -3204,7 +3057,7 @@ function Main() {
         description={i18n.t("participantsDesc")}
       />
       <View style={styles.selectionButtonsRow}>
-        <OutlineButton
+        <SecondaryButton
           small
           icon="check-square"
           title={i18n.t("selectAll")}
@@ -3214,7 +3067,7 @@ function Main() {
           }}
           style={styles.flexButton}
         />
-        <OutlineButton
+        <SecondaryButton
           small
           icon="square"
           title={i18n.t("clearSelection")}
@@ -3236,11 +3089,11 @@ function Main() {
           >
             <Feather
               name={selected ? "check-square" : "square"}
-              size={24}
-              color={selected ? PURPLE : "#9E9E9E"}
+              size={20}
+              color={selected ? C.accent : C.muted}
             />
             <View style={[styles.participantAvatar, !selected && styles.mutedAvatar]}>
-              <Avatar name={friend.name} size={30} />
+              <Avatar name={friend.name} size={32} />
             </View>
             <View style={styles.participantName}>
               <AppText style={styles.participantNameText} numberOfLines={1}>
@@ -3266,7 +3119,7 @@ function Main() {
                     <Feather
                       name="minus"
                       size={18}
-                      color={getShares(friend) <= MIN_SHARES ? "#CECECE" : PURPLE}
+                      color={getShares(friend) <= MIN_SHARES ? C.disabled : C.text}
                     />
                   </TouchableOpacity>
                   <AppText style={styles.sharesValue}>
@@ -3281,7 +3134,7 @@ function Main() {
                     <Feather
                       name="plus"
                       size={18}
-                      color={getShares(friend) >= MAX_SHARES ? "#CECECE" : PURPLE}
+                      color={getShares(friend) >= MAX_SHARES ? C.disabled : C.text}
                     />
                   </TouchableOpacity>
                 </View>
@@ -3319,17 +3172,18 @@ function Main() {
       <View style={styles.modalOverlay}>
         <View
           style={[
-            styles.resultsCard,
+            styles.resultsSlip,
             { maxHeight: screenHeight - insets.top - insets.bottom - 32 },
           ]}
         >
+        <View style={styles.resultsCard}>
           <TouchableOpacity
             onPress={closeResults}
             hitSlop={8}
             accessibilityLabel={i18n.t("close")}
             style={styles.resultsClose}
           >
-            <Feather name="x" size={20} color="#616161" />
+            <Feather name="x" size={18} color={C.text2} />
           </TouchableOpacity>
           <ScrollView
             style={styles.resultsScroll}
@@ -3349,42 +3203,47 @@ function Main() {
           </ScrollView>
 
           <View style={styles.dialogButtonsRow}>
-            <GradientButton
+            <PrimaryButton
               small
               icon="share-2"
               title={i18n.t("share")}
               onPress={shareResults}
               style={styles.flexButton}
             />
-            <OutlineButton
+            <SecondaryButton
               small
               icon={isPro ? "file-text" : "lock"}
               title={i18n.t("exportPdf")}
               onPress={onPdfPress}
               style={styles.flexButton}
             />
-            <OutlineButton
+            <SecondaryButton
               small
               icon="save"
-              title={i18n.t("saveList")}
+              title={i18n.t("saveButton")}
               onPress={openSaveModal}
               style={styles.flexButton}
             />
           </View>
         </View>
+        <ReceiptEdge />
+        </View>
         <View
           ref={resultsShotRef}
           collapsable={false}
           pointerEvents="none"
-          style={[styles.resultsContent, styles.shareSnapshot]}
+          style={styles.shareSnapshot}
         >
-          <ResultsContent
-            friends={friends}
-            selectedIds={selectedIds}
-            results={results}
-            formatMoney={formatMoney}
-            listName={currentListName}
-          />
+          <View style={[styles.resultsContent, styles.shareSlip]}>
+            <ResultsContent
+              friends={friends}
+              selectedIds={selectedIds}
+              results={results}
+              formatMoney={formatMoney}
+              listName={currentListName}
+            />
+          </View>
+          <ReceiptEdge />
           <ShareFooter />
         </View>
         <ToastView toast={toast} bottom={insets.bottom + 24} />
@@ -3461,21 +3320,21 @@ function Main() {
                       hitSlop={6}
                       style={styles.savedListAction}
                     >
-                      <Feather name="folder" size={22} color={PURPLE} />
+                      <Feather name="folder" size={20} color={C.text2} />
                     </TouchableOpacity>
                     <TouchableOpacity
                       onPress={() => deleteList(list)}
                       hitSlop={6}
                       style={styles.savedListAction}
                     >
-                      <Feather name="trash-2" size={22} color="#E53935" />
+                      <Feather name="trash-2" size={20} color={C.muted} />
                     </TouchableOpacity>
                   </View>
                 );
               })
             )}
           </ScrollView>
-          <OutlineButton
+          <SecondaryButton
             title={i18n.t("close")}
             onPress={() => setSavedListsVisible(false)}
             style={styles.fullWidthButton}
@@ -3486,8 +3345,10 @@ function Main() {
   );
 
   const renderDescriptionModal = () => {
+    // "left" in both directions: RTL keeps the value it always had, and LTR
+    // text no longer lines up on the right.
     const rtlTextStyle = {
-      textAlign: isRTL ? "left" : "right",
+      textAlign: "left",
       writingDirection: isRTL ? "rtl" : "ltr",
     };
     const features = [
@@ -3516,9 +3377,11 @@ function Main() {
           <View style={styles.descriptionCard}>
             <TouchableOpacity
               onPress={() => setShowDescription(false)}
+              hitSlop={8}
+              accessibilityLabel={i18n.t("close")}
               style={styles.descriptionClose}
             >
-              <Feather name="x-circle" size={28} color={PURPLE} />
+              <Feather name="x" size={22} color={C.text2} />
             </TouchableOpacity>
             <ScrollView
               ref={descriptionScrollRef}
@@ -3535,8 +3398,8 @@ function Main() {
                   <View key={feature.icon} style={styles.featureRow}>
                     <Feather
                       name={feature.icon}
-                      size={28}
-                      color={PURPLE}
+                      size={20}
+                      color={C.text2}
                       style={styles.featureIcon}
                     />
                     <View style={styles.featureTextContainer}>
@@ -3617,54 +3480,60 @@ function Main() {
 
   return (
     <View style={styles.root}>
-      <StatusBar style="light" />
-      <LinearGradient
-        colors={GRADIENT}
-        style={[styles.header, { paddingTop: insets.top + verticalScale(12) }]}
-      >
-        <TouchableOpacity
-          onPress={() => setShowDescription(true)}
-          hitSlop={10}
-          style={[styles.headerInfoButton, { top: insets.top + 10 }]}
-        >
-          <Feather name="info" size={24} color="white" />
-        </TouchableOpacity>
-        <TouchableOpacity
-          onPress={recommendApp}
-          hitSlop={10}
-          accessibilityLabel={i18n.t("recommendApp")}
-          style={[styles.headerRecommendButton, { top: insets.top + 10 }]}
-        >
-          <Feather name="user-plus" size={24} color="white" />
-        </TouchableOpacity>
-        <TouchableOpacity
-          onPress={() => setLanguageOpen(true)}
-          hitSlop={10}
-          accessibilityLabel={i18n.t("languageTitle")}
-          style={[styles.headerLanguageButton, { top: insets.top + 10 }]}
-        >
-          <Feather name="globe" size={24} color="white" />
-        </TouchableOpacity>
+      <StatusBar style="dark" />
+      <View style={[styles.header, { paddingTop: insets.top + 8 }]}>
+        <View style={styles.headerBrand}>
+          <Image
+            source={require("./assets/icon-apple.png")}
+            style={styles.headerLogo}
+          />
+          <View style={styles.flexShrink}>
+            <AppText style={styles.headerTitle}>JUBA</AppText>
+            <AppText style={styles.headerSubtitle} numberOfLines={1}>
+              {i18n.t("expenseCalculator")}
+            </AppText>
+          </View>
+        </View>
         <TouchableOpacity
           onPress={() => openPro("header")}
           hitSlop={8}
           accessibilityLabel={i18n.t("proTitle")}
-          style={[
-            styles.headerProButton,
-            isPro && styles.headerProButtonActive,
-            { top: insets.top + 10 },
-          ]}
+          style={styles.headerProButton}
         >
-          <Feather name="star" size={12} color={isPro ? "white" : PURPLE} />
-          <AppText style={[styles.headerProText, isPro && { color: "white" }]}>
-            PRO
+          <Feather
+            name={isPro ? "check" : "star"}
+            size={14}
+            color={isPro ? C.muted : C.accent}
+          />
+          <AppText style={[styles.headerProText, isPro && styles.headerProTextActive]}>
+            Pro
           </AppText>
         </TouchableOpacity>
-        <AppText style={styles.headerTitle}>JUBA</AppText>
-        <AppText style={styles.headerSubtitle}>
-          {i18n.t("expenseCalculator")}
-        </AppText>
-      </LinearGradient>
+        <TouchableOpacity
+          onPress={recommendApp}
+          hitSlop={4}
+          accessibilityLabel={i18n.t("recommendApp")}
+          style={styles.headerIconButton}
+        >
+          <Feather name="user-plus" size={20} color={C.text2} />
+        </TouchableOpacity>
+        <TouchableOpacity
+          onPress={() => setLanguageOpen(true)}
+          hitSlop={4}
+          accessibilityLabel={i18n.t("languageTitle")}
+          style={styles.headerIconButton}
+        >
+          <Feather name="globe" size={20} color={C.text2} />
+        </TouchableOpacity>
+        <TouchableOpacity
+          onPress={() => setShowDescription(true)}
+          hitSlop={4}
+          accessibilityLabel={i18n.t("whatIsJuba")}
+          style={styles.headerIconButton}
+        >
+          <Feather name="info" size={20} color={C.text2} />
+        </TouchableOpacity>
+      </View>
 
       <View style={styles.toolbar}>
         <TouchableOpacity
@@ -3722,7 +3591,7 @@ function Main() {
           <ErrorText message={stepError} style={stepShakeStyle} />
           <View style={styles.navRow}>
             {currentStep > 1 ? (
-              <OutlineButton
+              <SecondaryButton
                 icon={isRTL ? "chevron-right" : "chevron-left"}
                 title={i18n.t("previous")}
                 onPress={() => goToStep(currentStep - 1)}
@@ -3732,13 +3601,13 @@ function Main() {
               <View style={styles.flex} />
             )}
             {currentStep < 3 ? (
-              <GradientButton
+              <PrimaryButton
                 title={i18n.t("next")}
                 onPress={onNext}
                 style={styles.flexButton}
               />
             ) : (
-              <GradientButton
+              <PrimaryButton
                 icon="check-circle"
                 title={i18n.t("calculate")}
                 onPress={onCalculate}
@@ -3754,7 +3623,7 @@ function Main() {
         <InputAccessoryView nativeID={inputAccessoryViewID}>
           <View style={styles.accessory}>
             <TouchableOpacity onPress={() => Keyboard.dismiss()}>
-              <Text style={styles.accessoryText}>Close</Text>
+              <Text style={styles.accessoryText}>{i18n.t("close")}</Text>
             </TouchableOpacity>
           </View>
         </InputAccessoryView>
@@ -3864,192 +3733,224 @@ const styles = StyleSheet.create({
   flex: {
     flex: 1,
   },
+  flexShrink: {
+    flexShrink: 1,
+  },
   root: {
     flex: 1,
-    backgroundColor: "#EDEDED",
+    backgroundColor: C.page,
   },
   text: {
     fontFamily: "Varela",
-    color: "#2B2B2B",
+    fontSize: 15,
+    color: C.text,
   },
   loadingContainer: {
     flex: 1,
     justifyContent: "center",
     alignItems: "center",
-    backgroundColor: "white",
+    backgroundColor: C.card,
   },
+
+  // Header and toolbar
   header: {
+    flexDirection: "row",
     alignItems: "center",
-    justifyContent: "center",
-    paddingBottom: verticalScale(14),
-    elevation: 5,
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.25,
-    shadowRadius: 4,
+    paddingStart: 16,
+    paddingEnd: 8,
+    paddingBottom: 8,
+    backgroundColor: C.card,
   },
-  headerInfoButton: {
-    position: "absolute",
-    end: 16,
+  headerBrand: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    minWidth: 0,
   },
-  headerRecommendButton: {
-    position: "absolute",
-    start: 16,
-  },
-  headerLanguageButton: {
-    position: "absolute",
-    start: 56,
-  },
-  languageIcon: {
-    marginEnd: 14,
-  },
-  languageName: {
-    fontSize: 16,
-    color: "#2B2B2B",
-    // Names in Arabic or Hebrew would otherwise align to the other side.
-    textAlign: "left",
+  headerLogo: {
+    width: 32,
+    height: 32,
+    marginEnd: 8,
   },
   headerTitle: {
-    color: "white",
-    fontSize: moderateScale(44),
+    fontSize: 17,
+    lineHeight: 20,
   },
   headerSubtitle: {
-    color: "white",
-    fontSize: 18,
+    fontSize: 12,
+    lineHeight: 16,
+    color: C.muted,
+  },
+  headerProButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    height: 36,
+    paddingHorizontal: 8,
+  },
+  headerProText: {
+    color: C.accent,
+    fontSize: 14,
+    marginStart: 4,
+  },
+  headerProTextActive: {
+    color: C.muted,
+  },
+  headerIconButton: {
+    width: 36,
+    height: 36,
+    alignItems: "center",
+    justifyContent: "center",
   },
   toolbar: {
     flexDirection: "row",
     alignItems: "flex-start",
-    paddingHorizontal: 4,
-    paddingVertical: 8,
-    backgroundColor: "white",
+    paddingHorizontal: 8,
+    paddingTop: 4,
+    paddingBottom: 8,
+    backgroundColor: C.card,
     borderBottomWidth: 1,
-    borderBottomColor: "#E0E0E0",
+    borderBottomColor: C.hairline,
   },
   toolbarButton: {
     flex: 1,
     alignItems: "center",
-    paddingHorizontal: 2,
+    paddingHorizontal: 4,
   },
   toolbarButtonText: {
     fontSize: 12,
-    lineHeight: 15,
-    color: PURPLE,
-    marginTop: 3,
+    lineHeight: 16,
+    color: C.text2,
+    marginTop: 4,
     textAlign: "center",
+  },
+  toolbarIcon: {
+    height: 24,
+    justifyContent: "center",
   },
   toolbarCurrency: {
     flexDirection: "row",
     alignItems: "center",
-    height: 22,
+    height: 24,
   },
   toolbarFlag: {
-    fontSize: 18,
+    fontSize: 16,
   },
   toolbarCurrencyCode: {
-    color: PURPLE,
     fontSize: 14,
-    fontWeight: "bold",
     marginStart: 4,
-  },
-  scrollContent: {
-    alignItems: "center",
-    paddingTop: 4,
   },
   banner: {
     alignItems: "center",
-    backgroundColor: "white",
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: "#D6D6D6",
+    backgroundColor: C.card,
+    borderTopWidth: 1,
+    borderTopColor: C.hairline,
+  },
+
+  // Wizard
+  scrollContent: {
+    alignItems: "center",
+    paddingTop: 16,
+    paddingHorizontal: 16,
   },
   stepIndicator: {
     flexDirection: "row",
     alignItems: "flex-start",
-    width: "92%",
+    width: "100%",
     maxWidth: CONTENT_MAX_WIDTH,
-    marginBottom: 12,
+    marginBottom: 16,
   },
   stepItem: {
     alignItems: "center",
-    width: 84,
+    width: 80,
   },
   stepCircle: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
+    width: 28,
+    height: 28,
+    borderRadius: 14,
     justifyContent: "center",
     alignItems: "center",
   },
+  stepCircleActive: {
+    backgroundColor: C.accent,
+  },
   stepCircleInactive: {
-    backgroundColor: "white",
+    backgroundColor: C.card,
     borderWidth: 1,
-    borderColor: "#BDBDBD",
+    borderColor: C.field,
   },
   stepNumber: {
-    color: "#9E9E9E",
-    fontSize: 15,
+    color: C.muted,
+    fontSize: 13,
   },
   stepNumberActive: {
-    color: "white",
-    fontSize: 15,
+    color: C.card,
+    fontSize: 13,
   },
   stepLabel: {
     marginTop: 4,
     fontSize: 12,
-    color: "#757575",
+    color: C.muted,
   },
   stepLabelActive: {
-    color: PURPLE,
+    color: C.text,
   },
   stepLine: {
     flex: 1,
     height: 2,
-    marginTop: 15,
-    backgroundColor: "#BDBDBD",
+    marginTop: 13,
+    borderRadius: 1,
+    backgroundColor: C.track,
     overflow: "hidden",
   },
   stepLineFill: {
+    width: "100%",
     height: "100%",
-    backgroundColor: PURPLE,
+    backgroundColor: C.accent,
   },
   card: {
-    backgroundColor: "white",
-    borderRadius: moderateScale(12),
-    width: "92%",
+    backgroundColor: C.card,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: C.hairline,
+    width: "100%",
     maxWidth: CONTENT_MAX_WIDTH,
     padding: 16,
-    elevation: 2,
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.1,
-    shadowRadius: 3,
   },
   cardHeader: {
     alignItems: "center",
-    marginBottom: 12,
+    marginBottom: 16,
   },
   cardTitle: {
-    color: "#474747",
-    fontSize: 22,
+    fontSize: 20,
     textAlign: "center",
   },
   cardDescription: {
-    color: "grey",
+    color: C.text2,
+    fontSize: 14,
     textAlign: "center",
     marginTop: 4,
   },
+  navRow: {
+    flexDirection: "row",
+    gap: 8,
+    width: "100%",
+    maxWidth: CONTENT_MAX_WIDTH,
+    marginTop: 16,
+  },
+
+  // Fields
   input: {
     flex: 1,
     minWidth: 0,
     height: 48,
     borderWidth: 1,
-    borderColor: "#CECECE",
+    borderColor: C.field,
     borderRadius: 12,
     paddingHorizontal: 12,
     fontFamily: "Varela",
     fontSize: 16,
-    color: "#2B2B2B",
-    backgroundColor: "white",
+    color: C.text,
+    backgroundColor: C.card,
   },
   inputRTL: {
     textAlign: "right",
@@ -4058,7 +3959,7 @@ const styles = StyleSheet.create({
   inputRow: {
     flexDirection: "row",
     alignItems: "center",
-    marginTop: 4,
+    marginTop: 8,
   },
   inputRowButton: {
     marginStart: 8,
@@ -4066,109 +3967,98 @@ const styles = StyleSheet.create({
   amountInput: {
     flex: 1,
   },
-  inputBelow: {
-    marginTop: 4,
+  fieldLabel: {
+    color: C.text2,
+    fontSize: 14,
+    marginBottom: 8,
   },
   errorText: {
-    color: "#E53935",
+    color: C.danger,
+    fontSize: 13,
     textAlign: "center",
-    marginTop: 6,
+    marginTop: 8,
   },
+  currencyButton: {
+    height: 48,
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: 12,
+    marginEnd: 8,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: C.field,
+    backgroundColor: C.card,
+  },
+  currencyButtonFlag: {
+    fontSize: 18,
+    marginEnd: 8,
+  },
+  currencyButtonText: {
+    fontSize: 14,
+    marginEnd: 4,
+  },
+  conversionHint: {
+    color: C.text2,
+    fontSize: 12,
+    marginTop: 8,
+  },
+
+  // Lists and rows
   emptyText: {
-    color: "grey",
+    color: C.text2,
+    fontSize: 14,
     textAlign: "center",
     paddingVertical: 16,
   },
   emptyState: {
     alignItems: "center",
-    paddingTop: 16,
-  },
-  emptyStateIcon: {
-    width: 64,
-    height: 64,
-    borderRadius: 32,
-    backgroundColor: "#F3E6F8",
-    justifyContent: "center",
-    alignItems: "center",
-  },
-  participantAvatar: {
-    marginStart: 10,
-  },
-  mutedAvatar: {
-    opacity: 0.35,
+    paddingTop: 24,
   },
   emptyTextSmall: {
-    color: "#9E9E9E",
+    color: C.muted,
     fontSize: 13,
     paddingVertical: 4,
-    paddingHorizontal: 34,
+    paddingStart: 36,
   },
   mutedText: {
-    color: "#9E9E9E",
+    color: C.muted,
     fontSize: 13,
+  },
+  mutedAvatar: {
+    opacity: 0.4,
   },
   listRow: {
     flexDirection: "row",
     alignItems: "center",
-    paddingVertical: 10,
+    minHeight: 52,
+    paddingVertical: 8,
     borderBottomWidth: 1,
-    borderBottomColor: "#F0F0F0",
+    borderBottomColor: C.hairline,
   },
   listRowTitle: {
     flex: 1,
     fontSize: 16,
-    marginHorizontal: 10,
+    marginHorizontal: 12,
   },
   avatar: {
     justifyContent: "center",
     alignItems: "center",
   },
   avatarText: {
-    color: "white",
+    color: C.card,
     fontFamily: "Varela",
-    fontWeight: "bold",
-  },
-  fieldLabel: {
-    color: "#474747",
-    fontSize: 15,
-    marginBottom: 8,
-  },
-  chipsRow: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    marginBottom: 8,
-  },
-  chip: {
-    borderRadius: 18,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    marginEnd: 8,
-    marginBottom: 8,
-    maxWidth: horizontalScale(180),
-  },
-  chipUnselected: {
-    borderWidth: 1,
-    borderColor: "#CECECE",
-    backgroundColor: "#FAFAFA",
-  },
-  chipText: {
-    fontSize: 14,
-  },
-  chipTextSelected: {
-    color: "white",
-  },
-  fullWidthButton: {
-    alignSelf: "stretch",
-    marginTop: 12,
   },
   divider: {
     height: 1,
-    backgroundColor: "#E0E0E0",
-    marginVertical: 14,
+    backgroundColor: C.hairline,
+    marginVertical: 16,
     alignSelf: "stretch",
   },
+  sectionGap: {
+    height: 24,
+  },
   expenseGroup: {
-    marginBottom: 12,
+    marginBottom: 16,
   },
   expenseGroupHeader: {
     flexDirection: "row",
@@ -4183,9 +4073,10 @@ const styles = StyleSheet.create({
   expenseRow: {
     flexDirection: "row",
     alignItems: "center",
-    backgroundColor: "#F7F2F9",
-    borderRadius: 8,
-    paddingHorizontal: 10,
+    minHeight: 48,
+    backgroundColor: C.raised,
+    borderRadius: 10,
+    paddingHorizontal: 12,
     paddingVertical: 8,
     marginTop: 4,
   },
@@ -4197,139 +4088,123 @@ const styles = StyleSheet.create({
     marginEnd: 12,
   },
   expenseSharedBy: {
-    color: "#9E9E9E",
+    color: C.muted,
     fontSize: 12,
     marginTop: 2,
+  },
+
+  // Chips
+  chipsRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    marginBottom: 4,
+  },
+  chip: {
+    height: 36,
+    justifyContent: "center",
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    marginEnd: 8,
+    marginBottom: 8,
+    maxWidth: horizontalScale(180),
+  },
+  chipUnselected: {
+    borderWidth: 1,
+    borderColor: C.field,
+    backgroundColor: C.card,
+  },
+  chipSelected: {
+    borderWidth: 1,
+    borderColor: C.accent,
+    backgroundColor: C.accent,
+  },
+  chipText: {
+    fontSize: 14,
+  },
+  chipTextSelected: {
+    color: C.card,
   },
   splitToggle: {
     flexDirection: "row",
     alignItems: "center",
     alignSelf: "stretch",
-    marginTop: 10,
+    minHeight: 32,
+    marginTop: 12,
   },
   splitToggleText: {
     flexShrink: 1,
-    color: PURPLE,
+    color: C.text2,
     fontSize: 14,
-    marginHorizontal: 6,
-  },
-  intro: {
-    ...StyleSheet.absoluteFillObject,
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: "white",
-    overflow: "hidden",
-  },
-  introLogo: {
-    width: 128,
-    height: 128,
-    borderRadius: 32,
-    backgroundColor: "white",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  introLogoImage: {
-    width: 100,
-    height: 100,
-  },
-  introLetters: {
-    position: "absolute",
-    top: "50%",
-    marginTop: 90,
-    flexDirection: "row",
-    // Letters of a Latin brand name, so always left to right.
-    direction: "ltr",
-  },
-  introLetter: {
-    color: "white",
-    fontFamily: "Varela",
-    fontSize: 52,
-    letterSpacing: 6,
-    marginHorizontal: 2,
-  },
-  proBadge: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    borderRadius: 10,
-    backgroundColor: PURPLE,
-  },
-  proBadgeText: {
-    color: "white",
-    fontSize: 11,
-    fontWeight: "bold",
-    marginStart: 3,
+    marginHorizontal: 8,
   },
   splitPanel: {
     marginTop: 8,
-    padding: 10,
+    padding: 12,
     paddingBottom: 4,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: "#D9B8E3",
-    backgroundColor: "#F7F2F9",
+    borderRadius: 12,
+    backgroundColor: C.raised,
   },
   splitHint: {
-    color: "#9E9E9E",
+    color: C.muted,
     fontSize: 12,
-    marginBottom: 6,
+    marginBottom: 8,
   },
   splitChip: {
     flexDirection: "row",
     alignItems: "center",
-    paddingHorizontal: 10,
   },
   splitChipSelected: {
     borderWidth: 1,
-    borderColor: PURPLE,
-    backgroundColor: "white",
+    borderColor: C.accent,
+    backgroundColor: C.card,
   },
   splitChipText: {
     fontSize: 14,
-    marginStart: 6,
+    marginStart: 8,
     flexShrink: 1,
+  },
+  lockedChips: {
+    opacity: 0.5,
   },
   editorCard: {
     maxHeight: "88%",
   },
   editorSectionLabel: {
-    marginTop: 14,
+    marginTop: 16,
   },
   editorSectionHeader: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
   },
-  flexShrink: {
-    flexShrink: 1,
-  },
-  lockedChips: {
-    opacity: 0.55,
-  },
-  dangerButton: {
-    borderColor: DANGER,
-  },
+
+  // Participants
   selectionButtonsRow: {
     flexDirection: "row",
+    gap: 8,
     marginBottom: 8,
   },
   participantRow: {
     flexDirection: "row",
     alignItems: "center",
-    padding: 10,
-    borderRadius: 10,
-    marginTop: 6,
+    minHeight: 56,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 12,
+    marginTop: 8,
     borderWidth: 1,
-    borderColor: "#EEEEEE",
+    borderColor: C.hairline,
   },
   participantRowSelected: {
-    borderColor: "#D9B8E3",
-    backgroundColor: "#F7F2F9",
+    borderColor: C.accentBorder,
+    backgroundColor: C.accentSoft,
+  },
+  participantAvatar: {
+    marginStart: 12,
   },
   participantName: {
     flex: 1,
-    marginHorizontal: 10,
+    marginHorizontal: 12,
   },
   participantNameText: {
     fontSize: 16,
@@ -4340,120 +4215,159 @@ const styles = StyleSheet.create({
   sharesStepperRow: {
     flexDirection: "row",
     alignItems: "center",
+    height: 32,
     borderWidth: 1,
-    borderColor: "#D9B8E3",
-    borderRadius: 16,
-    backgroundColor: "white",
+    borderColor: C.field,
+    borderRadius: 10,
+    backgroundColor: C.card,
   },
   sharesStepperButton: {
+    height: 32,
+    justifyContent: "center",
     paddingHorizontal: 8,
-    paddingVertical: 4,
   },
   sharesValue: {
     minWidth: 28,
     textAlign: "center",
-    fontSize: 15,
-    color: PURPLE,
   },
   sharesLabel: {
-    fontSize: 11,
-    color: "#9E9E9E",
-    marginTop: 2,
+    fontSize: 12,
+    color: C.muted,
+    marginTop: 4,
   },
   sharesHint: {
-    color: "#9E9E9E",
+    color: C.muted,
     fontSize: 12,
     textAlign: "center",
-    marginTop: 6,
+    marginTop: 8,
   },
   selectionSummary: {
-    color: "grey",
+    color: C.text2,
+    fontSize: 14,
     textAlign: "center",
-    marginTop: 12,
+    marginTop: 16,
   },
-  navRow: {
-    flexDirection: "row",
-    width: "92%",
-    maxWidth: CONTENT_MAX_WIDTH,
-    marginTop: 14,
-  },
+
+  // Buttons
   button: {
     flexDirection: "row",
     height: 48,
-    borderRadius: 24,
-    paddingHorizontal: 18,
+    borderRadius: 12,
+    paddingHorizontal: 16,
     justifyContent: "center",
     alignItems: "center",
   },
   buttonSmall: {
     height: 40,
-    borderRadius: 20,
+    borderRadius: 10,
     paddingHorizontal: 12,
   },
+  primaryButton: {
+    backgroundColor: C.accent,
+  },
+  secondaryButton: {
+    backgroundColor: C.raised,
+    borderWidth: 1,
+    borderColor: C.hairline,
+  },
   buttonIcon: {
-    marginEnd: 6,
+    marginEnd: 8,
   },
   buttonText: {
-    color: "white",
-    fontSize: 17,
+    fontSize: 16,
+  },
+  primaryButtonText: {
+    color: C.card,
   },
   buttonTextSmall: {
     fontSize: 14,
   },
-  outlineButton: {
-    backgroundColor: "white",
-    borderWidth: 1.5,
-    borderColor: PURPLE,
-  },
-  outlineButtonText: {
-    color: PURPLE,
-  },
   flexButton: {
     flex: 1,
-    marginHorizontal: 4,
+  },
+  fullWidthButton: {
+    alignSelf: "stretch",
+    marginTop: 16,
   },
   disabled: {
-    opacity: 0.5,
+    opacity: 0.4,
   },
+
+  // Dialogs
   modalOverlay: {
     flex: 1,
     justifyContent: "center",
     alignItems: "center",
-    backgroundColor: "rgba(0, 0, 0, 0.5)",
+    backgroundColor: "rgba(10, 10, 10, 0.5)",
   },
   dialogCard: {
-    backgroundColor: "white",
-    borderRadius: 16,
+    backgroundColor: C.card,
+    borderRadius: 20,
     width: "90%",
     maxWidth: 520,
-    padding: 18,
-    elevation: 6,
+    padding: 20,
   },
   dialogTitle: {
-    color: PURPLE,
     fontSize: 20,
     textAlign: "center",
-    marginBottom: 6,
+    marginBottom: 8,
   },
   dialogButtonsRow: {
     flexDirection: "row",
-    marginTop: 14,
+    gap: 8,
+    marginTop: 16,
   },
-  resultsCard: {
-    backgroundColor: "white",
-    borderRadius: 16,
+
+  // Results
+  resultsSlip: {
     width: RESULTS_WIDTH,
     maxWidth: "95%",
-    paddingBottom: 12,
+  },
+  resultsCard: {
+    flexShrink: 1,
+    backgroundColor: C.card,
+    borderTopLeftRadius: 16,
+    borderTopRightRadius: 16,
     paddingHorizontal: 8,
-    elevation: 6,
+    paddingBottom: 16,
   },
   resultsScroll: {
     flexGrow: 0,
   },
   resultsContent: {
-    backgroundColor: "white",
-    padding: 12,
+    backgroundColor: C.card,
+    paddingHorizontal: 12,
+    paddingTop: 20,
+    paddingBottom: 8,
+  },
+  resultsClose: {
+    position: "absolute",
+    top: 12,
+    end: 12,
+    zIndex: 2,
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: C.raised,
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  receiptEdge: {
+    flexDirection: "row",
+    justifyContent: "center",
+    alignSelf: "stretch",
+    height: 6,
+    overflow: "hidden",
+  },
+  // A square turned 45 degrees with its center on the top edge, so only its
+  // lower half shows: one 12px tooth.
+  receiptTooth: {
+    width: 8.5,
+    height: 8.5,
+    marginHorizontal: 1.75,
+    marginTop: -4.25,
+    backgroundColor: C.card,
+    transform: [{ rotate: "45deg" }],
   },
   shareSnapshot: {
     position: "absolute",
@@ -4461,132 +4375,134 @@ const styles = StyleSheet.create({
     // Far off-screen in either orientation.
     left: longSide * 2,
     width: RESULTS_WIDTH,
+    padding: 16,
+    backgroundColor: C.page,
+  },
+  shareSlip: {
     paddingHorizontal: 20,
+    borderTopLeftRadius: 16,
+    borderTopRightRadius: 16,
   },
   shareFooter: {
     flexDirection: "row",
     alignItems: "center",
     marginTop: 16,
-    paddingVertical: 8,
-    paddingHorizontal: 10,
+    padding: 12,
     borderRadius: 12,
+    backgroundColor: C.accent,
   },
   shareFooterIcon: {
     width: 32,
     height: 32,
     borderRadius: 8,
-    marginEnd: 10,
+    marginEnd: 12,
   },
   shareFooterText: {
     flex: 1,
   },
   shareFooterTitle: {
-    color: "white",
+    color: C.card,
     fontSize: 15,
   },
   shareFooterCta: {
-    color: "white",
-    fontSize: 11,
-    opacity: 0.9,
+    color: "rgba(255, 255, 255, 0.85)",
+    fontSize: 12,
+    marginTop: 2,
   },
-  resultsImage: {
-    width: horizontalScale(250),
-    height: verticalScale(100),
+  resultsLogo: {
+    width: 32,
+    height: 32,
     alignSelf: "center",
+    marginBottom: 8,
   },
   resultsTitle: {
-    fontSize: moderateScale(22),
+    fontSize: 20,
     textAlign: "center",
   },
   resultsSubtitle: {
-    color: "#9E9E9E",
+    color: C.muted,
     fontSize: 13,
     textAlign: "center",
-    marginTop: 2,
-    marginBottom: 12,
+    marginTop: 4,
+    marginBottom: 16,
   },
   statsRow: {
     flexDirection: "row",
-    marginBottom: 12,
+    marginHorizontal: -4,
+    marginBottom: 24,
   },
   statBox: {
     flex: 1,
-    borderRadius: 10,
-    padding: 10,
+    borderRadius: 12,
+    padding: 12,
     marginHorizontal: 4,
-    alignItems: "center",
-  },
-  statBoxTotal: {
-    backgroundColor: "#F3E6F8",
-  },
-  statBoxPerFriend: {
-    backgroundColor: "#FDE7F0",
+    backgroundColor: C.raised,
   },
   statLabel: {
-    color: "#757575",
+    color: C.text2,
     fontSize: 13,
   },
   statValue: {
-    fontSize: moderateScale(20),
+    fontSize: 24,
     marginTop: 4,
   },
   sectionTitle: {
-    fontSize: 16,
-    color: "#474747",
-    marginBottom: 6,
+    marginBottom: 4,
   },
   breakdownRow: {
     flexDirection: "row",
     alignItems: "center",
-    backgroundColor: "#F5F5F5",
-    borderRadius: 8,
-    padding: 8,
-    marginBottom: 4,
-  },
-  breakdownRowMuted: {
-    backgroundColor: "#FAFAFA",
+    minHeight: 48,
+    paddingVertical: 8,
+    borderBottomWidth: 1,
+    borderBottomColor: C.hairline,
   },
   breakdownName: {
     flex: 1,
-    marginHorizontal: 8,
+    marginHorizontal: 12,
   },
   transferRow: {
     flexDirection: "row",
     alignItems: "center",
-    paddingVertical: 8,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: "grey",
+    paddingVertical: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: C.hairline,
   },
   transferPerson: {
     width: RESULTS_WIDTH * 0.21,
     alignItems: "center",
   },
   transferName: {
-    fontSize: moderateScale(12),
+    fontSize: 12,
     textAlign: "center",
-    marginTop: 2,
+    marginTop: 4,
   },
   transferMiddle: {
     alignItems: "center",
     marginHorizontal: 4,
   },
   transferPays: {
-    fontSize: moderateScale(11),
+    fontSize: 12,
+    color: C.muted,
   },
   transferAmount: {
     flex: 1,
-    fontSize: moderateScale(16),
+    fontSize: 17,
+    color: C.accent,
     textAlign: "center",
   },
+
+  // Saved lists
   savedListsScroll: {
     marginVertical: 8,
   },
   savedListRow: {
     flexDirection: "row",
     alignItems: "center",
-    paddingVertical: 10,
+    minHeight: 56,
+    paddingVertical: 8,
     borderBottomWidth: 1,
-    borderBottomColor: "#F0F0F0",
+    borderBottomColor: C.hairline,
   },
   savedListInfo: {
     flex: 1,
@@ -4596,19 +4512,24 @@ const styles = StyleSheet.create({
     marginBottom: 2,
   },
   savedListAction: {
+    height: 40,
+    justifyContent: "center",
     paddingHorizontal: 8,
   },
+
+  // Toast and keyboard bar
   toast: {
     position: "absolute",
     alignSelf: "center",
-    backgroundColor: "rgba(40, 40, 40, 0.9)",
-    borderRadius: 20,
-    paddingHorizontal: 18,
-    paddingVertical: 10,
+    backgroundColor: "rgba(23, 23, 23, 0.92)",
+    borderRadius: 12,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
     maxWidth: "90%",
   },
   toastText: {
-    color: "white",
+    color: C.card,
+    fontSize: 14,
     textAlign: "center",
   },
   toastWithAction: {
@@ -4619,57 +4540,76 @@ const styles = StyleSheet.create({
     marginStart: 16,
   },
   toastActionText: {
-    color: "#F48FB1",
-    fontSize: 15,
-    fontWeight: "bold",
+    color: C.accentOnDark,
+    fontSize: 14,
   },
   accessory: {
-    backgroundColor: "#f0f0f0",
-    padding: 10,
-    alignItems: "center",
+    alignItems: "flex-end",
+    paddingVertical: 8,
+    paddingHorizontal: 16,
+    backgroundColor: C.raised,
+    borderTopWidth: 1,
+    borderTopColor: C.hairline,
   },
   accessoryText: {
-    color: "#007bff",
+    fontFamily: "Varela",
     fontSize: 16,
+    color: C.accent,
   },
+
+  // Launch
+  intro: {
+    ...StyleSheet.absoluteFillObject,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: C.card,
+  },
+  introLogoImage: {
+    width: 100,
+    height: 100,
+  },
+
+  // About JUBA
   descriptionCard: {
-    backgroundColor: "#fff",
-    borderRadius: 18,
+    backgroundColor: C.card,
+    borderRadius: 20,
     width: "90%",
     maxWidth: 520,
     maxHeight: "85%",
-    elevation: 6,
-    shadowColor: "#000",
-    shadowOpacity: 0.2,
-    shadowRadius: 10,
-    shadowOffset: { width: 0, height: 2 },
-    padding: 10,
+    paddingVertical: 8,
   },
   descriptionClose: {
     position: "absolute",
-    top: 10,
-    right: 10,
+    top: 12,
+    end: 12,
     zIndex: 10,
+    width: 32,
+    height: 32,
+    alignItems: "center",
+    justifyContent: "center",
   },
   descriptionContent: {
-    padding: 5,
-    marginHorizontal: 20,
+    paddingHorizontal: 24,
+    paddingTop: 32,
+    paddingBottom: 16,
   },
   descriptionTitle: {
+    fontFamily: "Varela",
     fontSize: 24,
-    fontWeight: "bold",
-    color: PURPLE,
+    color: C.text,
     textAlign: "center",
-    marginBottom: 10,
+    marginBottom: 8,
   },
   descriptionText: {
-    fontSize: 16,
-    color: "#333",
+    fontFamily: "Varela",
+    fontSize: 15,
+    lineHeight: 22,
+    color: C.text2,
     textAlign: "center",
-    marginBottom: 20,
+    marginBottom: 24,
   },
   featuresGrid: {
-    marginBottom: 20,
+    marginBottom: 8,
   },
   featureRow: {
     flexDirection: "row",
@@ -4677,245 +4617,227 @@ const styles = StyleSheet.create({
     marginBottom: 16,
   },
   featureIcon: {
-    marginRight: 12,
+    marginEnd: 12,
     marginTop: 2,
   },
   featureTextContainer: {
     flex: 1,
   },
   featureTitle: {
-    fontWeight: "bold",
-    fontSize: 16,
-    color: PURPLE,
+    fontFamily: "Varela",
+    fontSize: 15,
+    color: C.text,
   },
   featureDesc: {
+    fontFamily: "Varela",
     fontSize: 14,
-    color: "#666",
+    lineHeight: 20,
+    color: C.text2,
+    marginTop: 2,
   },
   howItWorksBox: {
-    backgroundColor: "#F3E6F8",
-    borderRadius: 10,
-    padding: 14,
-    marginTop: 10,
+    backgroundColor: C.raised,
+    borderRadius: 12,
+    padding: 16,
   },
   howItWorksTitle: {
-    fontWeight: "bold",
-    fontSize: 16,
-    marginBottom: 6,
-    color: PURPLE,
+    fontFamily: "Varela",
+    fontSize: 15,
+    color: C.text,
+    marginBottom: 8,
   },
   howItWorksStep: {
+    fontFamily: "Varela",
     fontSize: 14,
-    color: "#666",
-    marginBottom: 2,
-    paddingLeft: 8,
+    lineHeight: 20,
+    color: C.text2,
+    marginBottom: 4,
   },
   privacyLinks: {
     flexDirection: "row",
     justifyContent: "center",
     flexWrap: "wrap",
-    gap: 20,
-    marginTop: 20,
+    gap: 24,
+    marginTop: 24,
   },
   privacyLink: {
+    fontFamily: "Varela",
     fontSize: 14,
-    color: PURPLE,
-    textDecorationLine: "underline",
+    color: C.accent,
   },
   deviceIdText: {
-    marginTop: 12,
+    fontFamily: "Varela",
     fontSize: 12,
-    color: "#aaa",
+    color: C.muted,
     textAlign: "center",
+    marginTop: 12,
+  },
+
+  // Pro
+  proBadge: {
+    flexDirection: "row",
+    alignItems: "center",
+    height: 20,
+    paddingHorizontal: 6,
+    borderRadius: 6,
+    backgroundColor: C.raised,
+  },
+  proBadgeText: {
+    color: C.text2,
+    fontSize: 12,
+    marginStart: 4,
   },
   proPromo: {
     flexDirection: "row",
     alignItems: "center",
-    marginHorizontal: 8,
+    marginHorizontal: 4,
     marginTop: 24,
     marginBottom: 8,
     padding: 12,
-    borderRadius: 14,
+    borderRadius: 12,
     borderWidth: 1,
-    borderColor: "#E9D7EE",
-    backgroundColor: "#FBF6FC",
-  },
-  proPromoIcon: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    backgroundColor: PURPLE,
-    justifyContent: "center",
-    alignItems: "center",
-    marginEnd: 10,
+    borderColor: C.hairline,
   },
   proPromoTitle: {
-    color: PURPLE,
     fontSize: 15,
   },
   proPromoDesc: {
-    color: "#757575",
-    fontSize: 12,
+    color: C.text2,
+    fontSize: 13,
     marginTop: 2,
-    marginEnd: 8,
+    marginEnd: 12,
   },
   proSheet: {
-    backgroundColor: "white",
+    backgroundColor: C.card,
     borderRadius: 20,
     width: "92%",
     maxWidth: 520,
     maxHeight: "90%",
     overflow: "hidden",
-    elevation: 8,
   },
   proHeader: {
     alignItems: "center",
-    paddingTop: 26,
-    paddingBottom: 20,
-    paddingHorizontal: 20,
+    paddingTop: 32,
+    paddingHorizontal: 24,
   },
   proClose: {
     position: "absolute",
     top: 12,
     end: 12,
-  },
-  proStar: {
-    width: 64,
-    height: 64,
-    borderRadius: 32,
-    backgroundColor: "white",
-    justifyContent: "center",
+    width: 32,
+    height: 32,
     alignItems: "center",
+    justifyContent: "center",
+  },
+  proLogo: {
+    width: 48,
+    height: 48,
   },
   proTitle: {
-    color: "white",
     fontSize: 28,
-    marginTop: 10,
+    marginTop: 12,
   },
   proSubtitle: {
-    color: "white",
-    opacity: 0.9,
-    fontSize: 15,
-    marginTop: 2,
+    color: C.text2,
     textAlign: "center",
+    marginTop: 4,
   },
   proBody: {
-    padding: 18,
+    padding: 24,
   },
   proFeature: {
     flexDirection: "row",
-    alignItems: "center",
-    marginBottom: 14,
+    alignItems: "flex-start",
+    marginBottom: 16,
   },
   proFeatureIcon: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: "#F3E6F8",
-    justifyContent: "center",
-    alignItems: "center",
     marginEnd: 12,
+    marginTop: 2,
   },
   proFeatureTitle: {
-    fontSize: 16,
+    fontSize: 15,
   },
   proActiveBox: {
-    marginTop: 6,
-    padding: 14,
-    borderRadius: 12,
-    backgroundColor: "#E8F5E9",
+    flexDirection: "row",
     alignItems: "center",
+    justifyContent: "center",
+    marginTop: 8,
+    padding: 12,
+    borderRadius: 12,
+    backgroundColor: C.raised,
   },
   proActiveText: {
-    color: "#2E7D32",
-    fontSize: 16,
+    marginStart: 8,
   },
   proUnavailable: {
-    color: "#757575",
+    color: C.text2,
     fontSize: 13,
     textAlign: "center",
     marginTop: 8,
   },
   proRestore: {
     alignSelf: "center",
-    marginTop: 14,
-  },
-  proRestoreText: {
-    color: PURPLE,
-    textDecorationLine: "underline",
-  },
-  headerProButton: {
-    position: "absolute",
-    end: 52,
-    flexDirection: "row",
-    alignItems: "center",
-    backgroundColor: "white",
-    borderRadius: 14,
-    paddingHorizontal: 9,
+    marginTop: 16,
     paddingVertical: 4,
   },
-  headerProButtonActive: {
-    backgroundColor: "rgba(255, 255, 255, 0.22)",
+  proRestoreText: {
+    color: C.accent,
+    fontSize: 14,
   },
-  headerProText: {
-    color: PURPLE,
-    fontSize: 13,
-    fontWeight: "bold",
-    marginStart: 4,
-  },
+
+  // Bottom sheets
   sheetOverlay: {
     flex: 1,
-    backgroundColor: "rgba(0, 0, 0, 0.5)",
+    backgroundColor: "rgba(10, 10, 10, 0.5)",
   },
   sheet: {
     width: "100%",
     maxWidth: CONTENT_MAX_WIDTH,
     alignSelf: "center",
-    backgroundColor: "white",
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
+    backgroundColor: C.card,
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
     paddingHorizontal: 16,
     maxHeight: "88%",
     minHeight: "60%",
   },
   sheetHandle: {
     alignSelf: "center",
-    width: 40,
+    width: 36,
     height: 4,
     borderRadius: 2,
-    backgroundColor: "#E0E0E0",
+    backgroundColor: C.track,
     marginTop: 8,
-    marginBottom: 6,
+    marginBottom: 8,
   },
   sheetHeader: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    paddingVertical: 6,
+    paddingVertical: 4,
   },
   sheetTitle: {
     fontSize: 20,
-    color: PURPLE,
   },
   sheetHint: {
-    color: "#757575",
+    color: C.text2,
     fontSize: 13,
     marginBottom: 4,
   },
   sheetSection: {
-    color: "#757575",
+    color: C.muted,
     fontSize: 13,
-    marginTop: 14,
+    marginTop: 16,
     marginBottom: 8,
   },
   searchBox: {
     flexDirection: "row",
     alignItems: "center",
-    height: 46,
+    height: 44,
     marginTop: 8,
     paddingHorizontal: 12,
-    borderRadius: 23,
-    backgroundColor: "#F3EEF5",
+    borderRadius: 12,
+    backgroundColor: C.raised,
   },
   searchInput: {
     flex: 1,
@@ -4924,7 +4846,17 @@ const styles = StyleSheet.create({
     marginHorizontal: 8,
     fontFamily: "Varela",
     fontSize: 16,
-    color: "#2B2B2B",
+    color: C.text,
+  },
+  languageIcon: {
+    marginEnd: 12,
+  },
+  languageName: {
+    fontFamily: "Varela",
+    fontSize: 15,
+    color: C.text,
+    // Names in Arabic or Hebrew would otherwise align to the other side.
+    textAlign: "left",
   },
   popularGrid: {
     flexDirection: "row",
@@ -4937,28 +4869,27 @@ const styles = StyleSheet.create({
   },
   popularChip: {
     alignItems: "center",
-    paddingVertical: 10,
-    borderRadius: 14,
-    borderWidth: 1.5,
-    borderColor: "#EEE6F1",
-    backgroundColor: "#FBF8FC",
+    paddingVertical: 8,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: C.hairline,
+    backgroundColor: C.card,
   },
   popularChipActive: {
-    borderColor: PURPLE,
-    backgroundColor: "#F3E6F8",
+    borderColor: C.accent,
+    backgroundColor: C.accentSoft,
   },
   popularFlag: {
     fontSize: 24,
   },
   popularCode: {
-    fontSize: 15,
-    marginTop: 2,
+    marginTop: 4,
   },
   popularCodeActive: {
-    color: PURPLE,
+    color: C.accent,
   },
   popularSymbol: {
-    color: "#9E9E9E",
+    color: C.muted,
     fontSize: 12,
   },
   currencyList: {
@@ -4968,75 +4899,36 @@ const styles = StyleSheet.create({
   currencyRow: {
     flexDirection: "row",
     alignItems: "center",
-    paddingVertical: 10,
-    paddingHorizontal: 10,
+    minHeight: 52,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
     borderRadius: 12,
   },
   currencyRowActive: {
-    backgroundColor: "#F3E6F8",
+    backgroundColor: C.accentSoft,
   },
   currencyFlag: {
-    fontSize: 26,
+    fontSize: 24,
     marginEnd: 12,
   },
-  currencyName: {
-    fontSize: 15,
-  },
+  currencyName: {},
   currencyCode: {
-    color: "#9E9E9E",
+    color: C.muted,
     fontSize: 12,
-    marginTop: 1,
+    marginTop: 2,
   },
   currencySymbol: {
-    color: "#757575",
-    fontSize: 15,
+    color: C.text2,
     marginStart: 8,
   },
   currencyCheck: {
-    marginStart: 10,
+    marginStart: 12,
   },
   ratesAttribution: {
-    color: "#9E9E9E",
-    fontSize: 11,
+    color: C.muted,
+    fontSize: 12,
     textAlign: "center",
     marginTop: 8,
-    textDecorationLine: "underline",
-  },
-  currencyButton: {
-    height: 48,
-    flexDirection: "row",
-    alignItems: "center",
-    paddingHorizontal: 10,
-    marginEnd: 8,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: "#CECECE",
-    backgroundColor: "#FBF6FC",
-  },
-  currencyButtonFlag: {
-    fontSize: 18,
-    marginEnd: 6,
-  },
-  currencyButtonText: {
-    color: PURPLE,
-    fontSize: 14,
-    marginEnd: 4,
-  },
-  conversionHint: {
-    color: PURPLE,
-    fontSize: 12,
-    marginTop: 6,
-  },
-  resultsClose: {
-    position: "absolute",
-    top: 10,
-    end: 10,
-    zIndex: 2,
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    backgroundColor: "#F2F2F2",
-    justifyContent: "center",
-    alignItems: "center",
+    paddingBottom: 4,
   },
 });
