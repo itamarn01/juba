@@ -2142,8 +2142,10 @@ function Main() {
     reloadApp();
   }, [languageLoaded]);
 
-  // Saves the picked language and restarts the app in it (the layout
-  // direction and every screen's text are set at startup).
+  // Saves the picked language and shows the app in it. A language that
+  // reads in the same direction switches in place. Hebrew and Arabic flip
+  // the layout, which Android and iOS apply only when the app starts again,
+  // so those restart it.
   const changeLanguage = async (code) => {
     setLanguageOpen(false);
     if (code === appLanguage) return;
@@ -2154,16 +2156,36 @@ function Main() {
       } else {
         await AsyncStorage.setItem(LANGUAGE_KEY, code);
       }
-      await flushEvents();
     } catch (error) {
       console.log("Error saving the language:", error);
     }
-    const rtl = RTL_LANGUAGES.includes(code === "system" ? deviceLanguage : code);
+    const target = code === "system" ? deviceLanguage : code;
+    const rtl = RTL_LANGUAGES.includes(target);
     if (Platform.OS !== "web") {
       I18nManager.allowRTL(rtl);
       I18nManager.forceRTL(rtl);
     }
+    if (Platform.OS === "web" || rtl === I18nManager.isRTL) {
+      applyLanguage(target);
+      setAppLanguage(code);
+      return;
+    }
+    // Events stay queued on the device, so a slow network must not hold
+    // up the restart.
+    await Promise.race([
+      flushEvents(),
+      new Promise((resolve) => setTimeout(resolve, 1000)),
+    ]);
     reloadApp();
+    // expo-updates queues the restart behind its launch check for updates,
+    // which can take long on a slow network. If the app is still running,
+    // ask to reopen it rather than leave the choice looking ignored.
+    setTimeout(() => {
+      Alert.alert(
+        i18n.t("languageRestartTitle", { locale: target }),
+        i18n.t("languageRestartMessage", { locale: target })
+      );
+    }, 4000);
   };
 
   useEffect(() => {
