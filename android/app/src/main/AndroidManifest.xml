@@ -33,6 +33,22 @@
         <category android:name="android.intent.category.BROWSABLE"/>
         <data android:scheme="exp+juba"/>
       </intent-filter>
+      <!-- Shared lists: juba://l/TOKEN, used by the list's web page to open the app. -->
+      <intent-filter>
+        <action android:name="android.intent.action.VIEW"/>
+        <category android:name="android.intent.category.DEFAULT"/>
+        <category android:name="android.intent.category.BROWSABLE"/>
+        <data android:scheme="juba" android:host="l"/>
+      </intent-filter>
+      <!-- Shared list links open the app directly once the domain is verified
+           (/.well-known/assetlinks.json on the site); until then they open the
+           web page, which has an "Open in JUBA" button. -->
+      <intent-filter android:autoVerify="true">
+        <action android:name="android.intent.action.VIEW"/>
+        <category android:name="android.intent.category.DEFAULT"/>
+        <category android:name="android.intent.category.BROWSABLE"/>
+        <data android:scheme="https" android:host="juba-backend.vercel.app" android:pathPrefix="/l/"/>
+      </intent-filter>
     </activity>
     <!-- From ML Kit's code scanner (pulled in by expo-dev-client). Its portrait lock is removed so the app has no orientation restrictions on large screens. -->
     <activity android:name="com.google.mlkit.vision.codescanner.internal.GmsBarcodeScanningDelegateActivity" tools:remove="android:screenOrientation"/>

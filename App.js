@@ -56,6 +56,7 @@ import { getLocales } from "expo-localization";
 import { useFonts } from "expo-font";
 import * as SplashScreen from "expo-splash-screen";
 import * as Haptics from "expo-haptics";
+import * as Application from "expo-application";
 import * as Updates from "expo-updates";
 import Constants from "expo-constants";
 import { StatusBar } from "expo-status-bar";
@@ -89,6 +90,19 @@ import { usePro } from "./components/pro";
 import { getRate } from "./components/exchangeRates";
 import { createReportPdf } from "./components/pdfReport";
 import { flushEvents, startAnalytics, track } from "./components/analytics";
+import {
+  applyChanges,
+  createSharedList,
+  denormalize,
+  diffLists,
+  normalize,
+  normalizeServer,
+  sameList,
+  sharedListLink,
+  sharingAvailable,
+  tokenFromUrl,
+  updateSharedList,
+} from "./components/sharedList";
 
 SplashScreen.preventAutoHideAsync();
 // The app turns with the device and runs on tablets, so sizes are scaled by
@@ -130,6 +144,7 @@ const C = {
   accentOnDark: "#E5B8EE",
   danger: "#DC2626",
   positive: "#16A34A",
+  warning: "#D97706",
 };
 // One easing curve for every transition in the app.
 const EASE = Easing.bezier(0.22, 1, 0.36, 1);
@@ -206,6 +221,11 @@ const adKeywords = [
 // recalculate after every fix.
 const FIRST_CALC_DONE_KEY = "firstCalcDone";
 const INTERSTITIAL_INTERVAL_MS = 4 * 60 * 1000;
+// A shared list is checked for others' changes this often while it's open.
+const SHARED_SYNC_MS = 8000;
+// The install referrer (which can carry a shared list from the link that led
+// to the install) is read once, on the first launch.
+const INSTALL_REFERRER_KEY = "installReferrerChecked";
 // The "What is JUBA" intro opens by itself only on the first launch.
 const INTRO_SEEN_KEY = "introSeen";
 
@@ -375,9 +395,10 @@ function useToast() {
           duration: 150,
           useNativeDriver: true,
         }),
-        Animated.spring(translateY, {
+        Animated.timing(translateY, {
           toValue: 0,
-          friction: 7,
+          duration: 200,
+          easing: EASE,
           useNativeDriver: true,
         }),
       ]).start();
@@ -752,6 +773,74 @@ const LaunchIntro = ({ onDone }) => {
         style={styles.introLogoImage}
       />
     </Animated.View>
+  );
+};
+
+// Under the steps: an invitation to edit the list together, or, once it is
+// shared, its sync status with buttons to invite more friends or stop.
+const SHARED_STATUS_TEXT = {
+  synced: "sharedSynced",
+  syncing: "sharedSyncing",
+  offline: "sharedOffline",
+};
+const SharedListBar = ({ visible, shared, status, busy, onShare, onStop }) => {
+  if (!visible) return null;
+  if (!shared) {
+    return (
+      <FadeIn style={styles.sharedWrap}>
+        <PressScale onPress={onShare} disabled={busy} innerStyle={styles.sharedCta}>
+          <View style={styles.sharedCtaIcon}>
+            <Feather name={busy ? "loader" : "link"} size={20} color={C.accent} />
+          </View>
+          <View style={styles.flex}>
+            <AppText style={styles.sharedCtaTitle} numberOfLines={1}>
+              {i18n.t("shareListButton")}
+            </AppText>
+            <AppText style={styles.sharedCtaDesc} numberOfLines={2}>
+              {i18n.t("shareListDesc")}
+            </AppText>
+          </View>
+          <Feather
+            name={isRTL ? "chevron-left" : "chevron-right"}
+            size={20}
+            color={C.muted}
+          />
+        </PressScale>
+      </FadeIn>
+    );
+  }
+  return (
+    <FadeIn style={[styles.sharedWrap, styles.sharedBar]}>
+      <View
+        style={[
+          styles.sharedDot,
+          status === "syncing" && styles.sharedDotSyncing,
+          status === "offline" && styles.sharedDotOffline,
+        ]}
+      />
+      <View style={styles.flex}>
+        <AppText style={styles.sharedBarTitle} numberOfLines={1}>
+          {i18n.t("sharedListLabel")}
+        </AppText>
+        <AppText style={styles.sharedBarStatus} numberOfLines={1}>
+          {i18n.t(SHARED_STATUS_TEXT[status] ?? "sharedSynced")}
+        </AppText>
+      </View>
+      <PrimaryButton
+        small
+        icon="user-plus"
+        title={i18n.t("inviteButton")}
+        onPress={onShare}
+      />
+      <TouchableOpacity
+        onPress={onStop}
+        hitSlop={10}
+        accessibilityLabel={i18n.t("stopSharing")}
+        style={styles.sharedBarMore}
+      >
+        <Feather name="more-vertical" size={20} color={C.text2} />
+      </TouchableOpacity>
+    </FadeIn>
   );
 };
 
@@ -1645,6 +1734,8 @@ function Main() {
   const [friends, setFriends] = useState([]);
   const [selectedIds, setSelectedIds] = useState([]);
   const [currencyCode, setCurrencyCode] = useState(defaultCurrencyCode);
+  const currencyCodeRef = useRef(currencyCode);
+  currencyCodeRef.current = currencyCode;
   const [currentListName, setCurrentListName] = useState("");
   const [currentStep, setCurrentStep] = useState(1);
   // 1 when moving forward through the wizard, -1 when going back.
@@ -1663,6 +1754,19 @@ function Main() {
   // The expense being edited in the expense editor.
   const [expenseEdit, setExpenseEdit] = useState(null);
   const [expenseEditError, setExpenseEditError] = useState("");
+  // Shared list: the token of the list this one is synced with, or null, and
+  // the last state the server sent (to work out what changed here).
+  const [sharedToken, setSharedToken] = useState(null);
+  const sharedTokenRef = useRef(null);
+  sharedTokenRef.current = sharedToken;
+  const sharedBaseRef = useRef(null);
+  // "synced", "syncing" or "offline".
+  const [sharedStatus, setSharedStatus] = useState("synced");
+  // The server's version of the list, so the draft is saved with each new one.
+  const [sharedVersion, setSharedVersion] = useState(0);
+  const [sharingBusy, setSharingBusy] = useState(false);
+  const syncingRef = useRef(false);
+  const resyncRef = useRef(false);
   // Set once the saved draft (if any) has been restored.
   const [draftLoaded, setDraftLoaded] = useState(false);
   const draftRestoredRef = useRef(false);
@@ -1780,6 +1884,10 @@ function Main() {
         if (findCurrency(draft.currency)) setCurrencyCode(draft.currency);
         if (typeof draft.listName === "string") setCurrentListName(draft.listName);
         if ([1, 2, 3].includes(draft.step)) setCurrentStep(draft.step);
+        if (draft.sharedToken && draft.sharedBase) {
+          sharedBaseRef.current = draft.sharedBase;
+          setSharedToken(draft.sharedToken);
+        }
       }
       setDraftLoaded(true);
     });
@@ -1803,10 +1911,115 @@ function Main() {
         currency: currencyCode,
         listName: currentListName,
         step: currentStep,
+        sharedToken,
+        sharedBase: sharedToken ? sharedBaseRef.current : null,
       });
     }, 400);
     return () => clearTimeout(timer);
-  }, [draftLoaded, friends, selectedIds, currencyCode, currentListName, currentStep]);
+  }, [
+    draftLoaded,
+    friends,
+    selectedIds,
+    currencyCode,
+    currentListName,
+    currentStep,
+    sharedToken,
+    sharedVersion,
+  ]);
+
+  // --- Shared list sync ------------------------------------------------------
+
+  // The list on screen in the flat form the sync compares.
+  const localNorm = useMemo(
+    () =>
+      normalize({
+        friends,
+        selectedIds,
+        name: currentListName,
+        currency: currencyCode,
+      }),
+    [friends, selectedIds, currentListName, currencyCode]
+  );
+  const localNormRef = useRef(localNorm);
+  localNormRef.current = localNorm;
+
+  const applyNorm = useCallback((norm) => {
+    const list = denormalize(norm);
+    setFriends(list.friends);
+    setSelectedIds(list.selectedIds);
+    setCurrentListName(list.name);
+    if (findCurrency(list.currency)) setCurrencyCode(list.currency);
+  }, []);
+
+  const disconnectShared = useCallback(() => {
+    sharedBaseRef.current = null;
+    setSharedToken(null);
+    setSharedStatus("synced");
+  }, []);
+
+  // Sends what changed here since the server's last state, and takes in
+  // everyone else's changes. Edits made while the request is in flight are
+  // put back on top of the server's answer and sent next time.
+  const syncShared = useCallback(async () => {
+    const token = sharedTokenRef.current;
+    if (!token || !sharedBaseRef.current) return;
+    if (syncingRef.current) {
+      resyncRef.current = true;
+      return;
+    }
+    syncingRef.current = true;
+    const sent = localNormRef.current;
+    const changes = diffLists(sharedBaseRef.current, sent);
+    try {
+      const state = await updateSharedList(token, changes);
+      if (sharedTokenRef.current !== token) return;
+      if (!state) {
+        disconnectShared();
+        toast.show(i18n.t("sharedListNotFound"));
+        return;
+      }
+      const server = normalizeServer(state);
+      sharedBaseRef.current = server;
+      setSharedVersion(state.version ?? 0);
+      const merged = applyChanges(server, diffLists(sent, localNormRef.current));
+      if (!sameList(merged, localNormRef.current)) applyNorm(merged);
+      setSharedStatus("synced");
+    } catch (error) {
+      console.log("Error syncing the shared list:", error?.message ?? error);
+      setSharedStatus("offline");
+    } finally {
+      syncingRef.current = false;
+      if (resyncRef.current) {
+        resyncRef.current = false;
+        setTimeout(() => syncShared(), 300);
+      }
+    }
+  }, [applyNorm, disconnectShared]);
+
+  // Sends edits shortly after they're made.
+  useEffect(() => {
+    if (!sharedToken || !sharedBaseRef.current) return;
+    if (diffLists(sharedBaseRef.current, localNorm).length === 0) return;
+    setSharedStatus((status) => (status === "offline" ? status : "syncing"));
+    const timer = setTimeout(syncShared, 700);
+    return () => clearTimeout(timer);
+  }, [localNorm, sharedToken, syncShared]);
+
+  // Picks up others' changes while the app is open.
+  useEffect(() => {
+    if (!sharedToken) return;
+    syncShared();
+    const interval = setInterval(() => {
+      if (AppState.currentState === "active") syncShared();
+    }, SHARED_SYNC_MS);
+    const subscription = AppState.addEventListener("change", (nextState) => {
+      if (nextState === "active") syncShared();
+    });
+    return () => {
+      clearInterval(interval);
+      subscription.remove();
+    };
+  }, [sharedToken, syncShared]);
 
   useEffect(() => {
     const fetchTranslations = async () => {
@@ -2519,6 +2732,9 @@ function Main() {
       i18n.t("repayments"),
       ...transferLines,
       "",
+      ...(sharedToken
+        ? [i18n.t("sharedListLinkLine", { link: sharedListLink(sharedToken) }), ""]
+        : []),
       i18n.t("shareMessageCta"),
       shareStoreLinks("results"),
     ].join("\n");
@@ -2661,8 +2877,171 @@ function Main() {
     }
   };
 
+  // --- Shared lists ----------------------------------------------------------
+
+  const sharedListName = () => currentListName || i18n.t("shareListDefaultName");
+
+  // Turns the current list into a shared one (the first time) and opens the
+  // share sheet with its link.
+  const shareListLink = async () => {
+    if (sharingBusy) return;
+    if (friends.length === 0) {
+      toast.show(i18n.t("errorNothingToSave"));
+      return;
+    }
+    if (!sharingAvailable()) {
+      toast.show(i18n.t("sharedListError"));
+      return;
+    }
+    let token = sharedToken;
+    if (!token) {
+      setSharingBusy(true);
+      try {
+        const state = await createSharedList(localNorm);
+        token = state.token;
+        sharedBaseRef.current = normalizeServer(state);
+        setSharedVersion(state.version ?? 0);
+        setSharedStatus("synced");
+        setSharedToken(token);
+        track("list_shared", { friends: friends.length });
+      } catch (error) {
+        console.log("Error creating the shared list:", error?.message ?? error);
+        toast.show(i18n.t("sharedListError"));
+        return;
+      } finally {
+        setSharingBusy(false);
+      }
+    }
+    try {
+      const result = await Share.open({
+        message: i18n.t("shareListMessage", {
+          name: sharedListName(),
+          link: sharedListLink(token),
+        }),
+        title: i18n.t("shareListButton"),
+        failOnCancel: false,
+      });
+      if (!result?.dismissedAction) {
+        track("shared_link_sent");
+        countShare();
+      }
+    } catch (error) {
+      console.log("Error sharing the list link:", error);
+    }
+  };
+
+  const confirmStopSharing = () => {
+    Alert.alert(i18n.t("stopSharing"), i18n.t("confirmStopSharing"), [
+      { text: i18n.t("cancelButton"), style: "cancel" },
+      {
+        text: i18n.t("stopSharing"),
+        style: "destructive",
+        onPress: () => {
+          track("shared_list_left");
+          disconnectShared();
+        },
+      },
+    ]);
+  };
+
+  // Keeps the list on screen in Saved lists before another one replaces it.
+  const keepCurrentList = async () => {
+    const current = denormalize(localNormRef.current);
+    if (current.friends.length === 0) return false;
+    const list = {
+      id: newId(),
+      name:
+        current.name ||
+        `${i18n.t("shareListDefaultName")} ${new Date().toLocaleDateString()}`,
+      savedAt: Date.now(),
+      currency: currencyCodeRef.current,
+      friends: current.friends,
+      selectedIds: current.selectedIds,
+    };
+    if (sharedTokenRef.current) {
+      list.sharedToken = sharedTokenRef.current;
+      list.sharedBase = sharedBaseRef.current;
+    }
+    await writeSavedLists([list, ...(await loadSavedLists())]);
+    return true;
+  };
+
+  // Opens the shared list behind a link. The list on screen, if any, is kept
+  // in Saved lists.
+  const openSharedList = async (token, via) => {
+    if (token === sharedTokenRef.current) {
+      syncShared();
+      return;
+    }
+    setSharingBusy(true);
+    try {
+      const state = await updateSharedList(token, []);
+      if (!state) {
+        toast.show(i18n.t("sharedListNotFound"));
+        return;
+      }
+      const kept = await keepCurrentList().catch(() => false);
+      const server = normalizeServer(state);
+      sharedBaseRef.current = server;
+      setSharedVersion(state.version ?? 0);
+      setSharedStatus("synced");
+      setSharedToken(token);
+      applyNorm(server);
+      setFriendName("");
+      setExpenseAmount("");
+      setExpenseDescription("");
+      setSplitOpen(false);
+      goToStep(Object.keys(server.friends).length >= 2 ? 2 : 1);
+      track("shared_list_joined", { via });
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(
+        () => {}
+      );
+      toast.show(
+        i18n.t(kept ? "sharedListJoinedKept" : "sharedListJoined", {
+          name: server.name || i18n.t("shareListDefaultName"),
+        })
+      );
+    } catch (error) {
+      console.log("Error opening the shared list:", error?.message ?? error);
+      toast.show(i18n.t("sharedListError"));
+    } finally {
+      setSharingBusy(false);
+    }
+  };
+  const openSharedListRef = useRef(openSharedList);
+  openSharedListRef.current = openSharedList;
+
+  // Links (https://…/l/TOKEN or juba://l/TOKEN) that opened the app or arrive
+  // while it runs, and on the first launch the install referrer, which holds
+  // the list when JUBA was installed from a list's web page.
+  useEffect(() => {
+    if (!launchIntroDone) return;
+    const open = (url, via) => {
+      const token = tokenFromUrl(url);
+      if (token) openSharedListRef.current(token, via);
+    };
+    Linking.getInitialURL()
+      .then((url) => open(url, "link"))
+      .catch(() => {});
+    const subscription = Linking.addEventListener("url", ({ url }) =>
+      open(url, "link")
+    );
+    (async () => {
+      if (Platform.OS !== "android") return;
+      try {
+        if (await AsyncStorage.getItem(INSTALL_REFERRER_KEY)) return;
+        await AsyncStorage.setItem(INSTALL_REFERRER_KEY, "true");
+        open(await Application.getInstallReferrerAsync(), "install");
+      } catch (error) {
+        console.log("Error reading the install referrer:", error);
+      }
+    })();
+    return () => subscription.remove();
+  }, [launchIntroDone]);
+
   const resetList = () => {
     if (friends.length > 0) track("new_list");
+    disconnectShared();
     setFriends([]);
     setSelectedIds([]);
     setCurrentListName("");
@@ -2713,6 +3092,10 @@ function Main() {
       friends,
       selectedIds,
     };
+    if (sharedToken) {
+      list.sharedToken = sharedToken;
+      list.sharedBase = sharedBaseRef.current;
+    }
     try {
       const existing = await loadSavedLists();
       // Saving under an existing name replaces that list.
@@ -2750,6 +3133,14 @@ function Main() {
       );
       if (findCurrency(list.currency)) setCurrencyCode(list.currency);
       setCurrentListName(list.name);
+      // A shared list reconnects and catches up with others' changes.
+      if (list.sharedToken && list.sharedBase) {
+        sharedBaseRef.current = list.sharedBase;
+        setSharedStatus("synced");
+        setSharedToken(list.sharedToken);
+      } else {
+        disconnectShared();
+      }
       setFriendName("");
       setExpenseAmount("");
       setExpenseDescription("");
@@ -3578,6 +3969,14 @@ function Main() {
           ]}
         >
           <StepIndicator currentStep={currentStep} onStepPress={goToStep} />
+          <SharedListBar
+            visible={friends.length > 0 || !!sharedToken}
+            shared={!!sharedToken}
+            status={sharedStatus}
+            busy={sharingBusy}
+            onShare={shareListLink}
+            onStop={confirmStopSharing}
+          />
           <View style={styles.card}>
             <StepTransition
               key={currentStep}
@@ -4136,6 +4535,72 @@ const styles = StyleSheet.create({
     color: C.text2,
     fontSize: 14,
     marginHorizontal: 8,
+  },
+  sharedWrap: {
+    width: "100%",
+    maxWidth: CONTENT_MAX_WIDTH,
+    marginBottom: 12,
+  },
+  sharedCta: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    padding: 12,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: C.hairline,
+    backgroundColor: C.card,
+  },
+  sharedCtaIcon: {
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: C.accentSoft,
+  },
+  sharedCtaTitle: {
+    color: C.text,
+    fontSize: 15,
+  },
+  sharedCtaDesc: {
+    color: C.muted,
+    fontSize: 12,
+    marginTop: 2,
+  },
+  sharedBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 16,
+    backgroundColor: C.card,
+    borderWidth: 1,
+    borderColor: C.hairline,
+  },
+  sharedDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: C.positive,
+  },
+  sharedDotSyncing: {
+    backgroundColor: C.warning,
+  },
+  sharedDotOffline: {
+    backgroundColor: C.muted,
+  },
+  sharedBarTitle: {
+    color: C.text,
+    fontSize: 14,
+  },
+  sharedBarStatus: {
+    color: C.muted,
+    fontSize: 12,
+  },
+  sharedBarMore: {
+    padding: 4,
   },
   splitPanel: {
     marginTop: 8,
